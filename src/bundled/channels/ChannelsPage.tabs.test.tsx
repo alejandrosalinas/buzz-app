@@ -542,9 +542,10 @@ it.each([
       expect(tabs.result.current.tabs).toHaveLength(2);
       act(() => host.navigation.forward());
       present();
-      expect(host.navigation.snapshot().entry.target).toEqual(
-        target("beta", link === "message" ? destination.id : undefined),
-      );
+      expect(host.navigation.snapshot().entry.target).toEqual({
+        ...target("beta", link === "message" ? destination.id : undefined),
+        ...(link === "message" && { messageLink: true }),
+      });
     }
     host.dispose();
   },
@@ -800,7 +801,9 @@ it("hands the community roster to Channel settings and follows the republished f
   await user.click(control);
   await vi.waitFor(() => expect(control).toBeChecked());
   expect(control).not.toHaveAttribute("aria-busy");
-  expect(control.closest("dd")?.querySelector("[role=alert]")).toBeNull();
+  expect(control).toHaveAccessibleDescription(
+    "New community members are added to this channel automatically.",
+  );
 });
 
 it("selects a default channel the relay adds after the page opened", async () => {

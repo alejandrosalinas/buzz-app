@@ -15,6 +15,7 @@ import {
   introducesInlineThreads,
 } from "../../features/messages/InlineThreadIntro";
 import { LayerReader } from "../../features/messages/LayerReader";
+import type { PageNavigation } from "../../features/navigation/service";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { Seen } from "../../features/seen/service";
@@ -40,6 +41,7 @@ export function InlineThreadSheet({
   channel,
   rootId,
   messageId,
+  linkNavigation,
   tall,
   seen,
   close,
@@ -52,6 +54,7 @@ export function InlineThreadSheet({
   rootId: string;
   /** The reply a link named, which the thread opens at. */
   messageId?: string | undefined;
+  linkNavigation?: PageNavigation | undefined;
   /** A layer sits over it: it grows to fit that layer until it closes. */
   tall: boolean;
   /** Records that the viewer has been shown the intro. */
@@ -74,8 +77,7 @@ export function InlineThreadSheet({
   const [placeholder] = useState(() => guessPlaceholder(rootId));
   // The reply box takes focus once the thread is drawn, not while hidden.
   const [focusRequest, setFocusRequest] = useState(0);
-  // The thread mounts once the open motion is under way on the
-  // compositor, not in the click's frame, and draws hidden until it's ready.
+  // Let the sheet paint before the thread mounts and positions its rows.
   const [threadMounted, setThreadMounted] = useState(false);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -121,8 +123,10 @@ export function InlineThreadSheet({
                 <ConversationThread
                   messageId={messageId ?? rootId}
                   revealSelected={messageId !== undefined}
+                  linkNavigation={linkNavigation}
                   focusRequest={focusRequest}
                   onResolvedRoot={onResolvedRoot}
+                  threadRootId={rootId}
                 />
                 <LayerReader channelId={confirmed.id} />
               </ComposerScopeProvider>

@@ -6,9 +6,20 @@ pub(super) struct Memory {
     pub(super) raw: Mutex<Option<Zeroizing<Vec<u8>>>>,
     pub(super) compare_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
     /// Holds the next read after it reads the item. `load` reads too.
-    read_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
-    refusal: Mutex<Option<String>>,
+    pub(super) read_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
+    pub(super) refusal: Mutex<Option<String>>,
     pub(super) denied: AtomicBool,
+    /// `remove` marks the refusal, then finds secure storage busy.
+    pub(super) busy: AtomicBool,
+    /// `load` finds secure storage busy.
+    pub(super) load_busy: AtomicBool,
+    /// Holds the next load before it checks `load_busy`.
+    pub(super) load_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
+    /// Holds the next remove before it starts.
+    pub(super) remove_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
+    /// `remove` finds the item's lock held before it compares the item, as
+    /// `SecureStore` reports `storage-busy` once it has marked the refusal.
+    pub(super) contended: AtomicBool,
     reads: AtomicUsize,
 }
 impl Store for Memory {
@@ -42,9 +53,25 @@ impl Store for Memory {
         Ok(())
     }
     fn load(&self) -> Result<store::LoadedRecord, &'static str> {
+        if let Some((held, release)) = self.load_gate.lock().unwrap().take() {
+            held.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        if self.load_busy.load(Ordering::SeqCst) {
+            return Err("storage-busy");
+        }
         Ok((self.read()?, self.refusal.lock().unwrap().clone()))
     }
     fn remove(&self, expected: &[u8], revision: &str) -> Result<(), &'static str> {
+        // Taken first: a remove held here mustn't lock out the next one.
+        let gate = self.remove_gate.lock().unwrap().take();
+        if let Some((held, release)) = gate {
+            held.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        if self.contended.load(Ordering::SeqCst) {
+            return Err("storage-busy");
+        }
         let mut raw = self.raw.lock().unwrap();
         if raw.as_ref().map(|value| value.as_slice()) != Some(expected) {
             return Err("session-changed");
@@ -52,6 +79,9 @@ impl Store for Memory {
         *self.refusal.lock().unwrap() = Some(revision.into());
         if self.denied.load(Ordering::SeqCst) {
             return Err("storage-denied");
+        }
+        if self.busy.load(Ordering::SeqCst) {
+            return Err("storage-busy");
         }
         *raw = None;
         *self.refusal.lock().unwrap() = None;

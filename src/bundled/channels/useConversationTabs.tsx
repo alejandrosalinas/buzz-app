@@ -42,6 +42,7 @@ import { createPortal, flushSync } from "react-dom";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { useChannelPanels } from "./useChannelPanels";
+import { placeOpening } from "./placement";
 import { focusDock } from "./useCoveredByDock";
 import {
   entryPane,
@@ -773,7 +774,14 @@ export function useConversationTabs({
   >(() => false);
   useLayoutEffect(() => {
     linkedThread.current = (channelId, messageId, rootId) => {
-      if (!currentVisit() || !tabChannel({ kind: "thread", channelId }))
+      // Under Inline, Open link opens it as a click does: the link's
+      // destination places the thread, as it does every link.
+      if (
+        !currentVisit() ||
+        !tabChannel({ kind: "thread", channelId }) ||
+        placeOpening({ kind: "thread" }, { hasTab: false, canHold: true }) ===
+          "inline"
+      )
         return false;
       tabState.openThreadTab(
         channelId,
@@ -1069,6 +1077,7 @@ export function useConversationTabs({
     drawerContext,
     splitTrigger,
     panelTrigger,
+    canOpenLink,
     openConversationLink,
     openConversationThread,
     openLinkedThread,

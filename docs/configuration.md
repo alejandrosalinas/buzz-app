@@ -31,10 +31,12 @@ token or other secret in one**. Open-source builds leave them all unset.
 | `BUZZ_BUILDERLAB_APPS_DOMAIN` | The Apps cookie domain for in-app SSO, for Builderlab deployments other than the public one. Empty disables SSO. |
 | `BUZZ_BUILDERLAB_APPS_CONTROL_PLANE` | The Apps control plane origin, for deployments the built-in table doesn't list. |
 | `BUZZ_BUILD_MANAGED_PLUGINS_URL` | An `https` URL of a version 1 [managed plugin policy](managed-plugins.md#packaged-policy), used when no `managed-plugins.json` exists. |
+| `BUZZ_BUILD_INSTALL_ONLY_RECOMMENDATIONS` | JSON source/id selectors for [install-only plugin recommendations](managed-plugins.md#install-only-recommendations), including local and cached policies. |
 | `BUZZ_BUILD_REPOSITORY_ACCESS` | Default [repository access rules](repository-access.md#default-rules). |
 | `BUZZ_DATABRICKS_HOST` | An `https://` Databricks workspace URL passed to every bundled goose as `DATABRICKS_HOST`. Only the host; model and sign-in stay goose's. |
 | `BUZZ_MOBILE_APP_IOS_URL`, `BUZZ_MOBILE_APP_ANDROID_URL` | Store links shown with QR codes on the mobile Settings card, for people whose Builderlab account holds this device's backed-up key. |
 | `BUZZ_UPDATER_PUBLIC_KEY`, `BUZZ_UPDATER_ENDPOINT` | Release builds only. Both together turn on the updater; the release workflow sets them (see [releases](releases.md)). |
+| `BUZZ_UPDATER_CHANNELS` | Optional native release-build process input: a JSON array of `{ "id", "label", "endpoint" }` entries. Enables channel choice in Settings → Software updates. IDs use lowercase ASCII letters, digits and hyphens. IDs, labels and endpoints must be unique. Labels must be nonempty with no surrounding whitespace. Endpoints must be absolute HTTPS URLs without credentials or fragments. The list must include `BUZZ_UPDATER_ENDPOINT`, which selects the default for a fresh install. Requires `BUZZ_UPDATER_PUBLIC_KEY`; every channel uses that same signing key and app/data identity. Invalid configuration fails the native build. Unset or empty keeps the fixed-feed behavior. See [channel selection](releases.md#distributor-channel-selection). |
 
 **Development only:** `BUZZ_RELAY_URL`, `BUZZ_DEV_VIEWER`,
 `BUZZ_COMMUNITY_ALIASES`, `BUZZ_DEV_NOTIFICATIONS`, `BUZZ_DEV_OPEN_RELAY`,
@@ -82,7 +84,10 @@ descriptor is public routing data, version 2:
   incoming header matching these names or `reserved_prefixes` (up to 4) before
   adding its own.
 - `upstreams`: a base path per harness (`claude-code`, `goose`, `codex`, `pi`).
-  A harness without one keeps the user's own setup.
+  A harness without one keeps the user's own setup. `pi-databricks` is a
+  pass-through for Pi's Databricks provider: Pi sends that provider's own
+  requests, paths and model IDs under it. Without it, a Pi gateway turn on a
+  Databricks model fails.
 
 The shared validation cases are in
 `src/features/agents/gateway/descriptor-vectors.json`, and the request
@@ -205,8 +210,8 @@ build lists for the same host or id takes precedence.
 
 **Adding servers.** Set `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG` to one descriptor
 or a list. They come before the built-in server, and the first becomes the
-build's Builderlab (used for backup, known communities, hosted communities,
-Apps and Decisions). No two servers may share an id or a community host. For
+build's Builderlab (used for backup, known communities, Apps and
+Decisions). No two servers may share an id or a community host. For
 `just desktop`, single-quote the JSON in `.env.local`.
 
 ```json
@@ -230,8 +235,8 @@ Apps and Decisions). No two servers may share an id or a community host. For
 Changing either keeps saved sessions. The welcome screen's **Sign in with
 email** is this sign-in.
 
-Hosted agents follow the selected community: in a community another server
-covers, their calls use that server's session.
+Hosted agents and hosted communities follow the selected community: in a
+community another server covers, their calls use that server's session.
 
 The development broker (`tauri dev` with `BUZZ_DEV_VIEWER` pinned) compiles no
 sign-in servers unless you add some. Packaged builds always keep them.

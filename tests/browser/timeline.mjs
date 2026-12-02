@@ -205,11 +205,14 @@ export async function edge(page, direction, scroller = history(page)) {
     4,
   );
 }
-/** Scroll to the top for the next older read. Gestures stop once the app's
- * reach starts that read, and the rest of the way is short: a held read waits
- * only for that, not for a whole Linux scroll past its deadline. With `top`
- * false, a read the app's read-ahead starts, before the call or during a
- * gesture, is the next read where the reader is. */
+/** Scroll up to the next older read, then on to the top. Gestures stop once
+ * the app's reach starts that read. A fast wheel reaches up to a whole page
+ * ahead, tens of thousands of px, and Linux WebKit covers about 1,000px a
+ * gesture, so a held read that waited out that trip would pass the app's 10s
+ * read deadline and fail. Going on to the top is therefore only for a reader
+ * who starts with little history above them, as `open` with `hold` leaves
+ * them. With `top` false, a read the app's read-ahead starts, before the call
+ * or during a gesture, is the next read where the reader is. */
 export async function toOlder(
   page,
   app,
@@ -222,19 +225,25 @@ export async function toOlder(
     if (offset < 4) break;
     await wheel(page, -offset, scroller);
   }
+  if (top && app.pending.length)
+    expect(
+      await scroller.evaluate(
+        (element) =>
+          element.scrollTop - Math.max(3000, element.clientHeight * 4),
+      ),
+      "a held read does not wait out a long scroll to the top",
+    ).toBeLessThan(0);
   if (top || !app.pending.length) await edge(page, -1, scroller);
   await expect.poll(() => app.pending.length).toBe(1);
 }
 export async function end(page) {
   await edge(page, 1);
 }
-// `cold` reaches Messages by its tab, for journeys that need conversations
+// `cold` stays on the Messages the app opens to instead of navigating, for journeys that need conversations
 // unread by the app: search previews the results it highlights on the way.
 export async function open(page, app, { cold = false, hold = false } = {}) {
   await page.goto(app.origin);
-  if (cold)
-    await page.getByRole("tab", { name: "Messages", exact: true }).click();
-  else await openPage(page, "Messages");
+  if (!cold) await openPage(page, "Messages");
   await composer(page, "Alpha").waitFor();
   await expect(history(page).locator(rowSelector).first()).toBeVisible();
   await settle(page);

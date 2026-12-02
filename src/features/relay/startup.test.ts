@@ -17,7 +17,7 @@ import {
   signed,
 } from "./testing";
 import { connectSignedTransport, type ReadTransport } from "./transport";
-import { eventDto, type RelayEvent } from "./events";
+import { eventDto, type ReadFilter, type RelayEvent } from "./events";
 import type { SidebarPreferences } from "./sidebar-preferences";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import type { VerifiedProfileSink } from "./verified-profile";
@@ -48,6 +48,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function disk() {
+  let startupCacheGeneration = 0;
   let startup: SavedStartup | undefined = {
     discovery: {
       savedAt: Date.now(),
@@ -66,6 +67,9 @@ function disk() {
   ];
   let profiles: unknown[] = [];
   const storage: HeadPersistence = {
+    get startupCacheGeneration() {
+      return startupCacheGeneration;
+    },
     readStartup: vi.fn(async () => structuredClone(startup)),
     writeStartup: vi.fn(async (patch) => {
       startup = { ...startup, ...structuredClone(patch) };
@@ -85,6 +89,7 @@ function disk() {
       heads = heads.filter((row) => row.channelId !== id);
     }),
     clear: vi.fn(async () => {
+      startupCacheGeneration++;
       startup = undefined;
       heads = [];
       profiles = [];
@@ -1347,6 +1352,44 @@ describe("device-local startup", () => {
       expect(saved?.discovery?.events ?? []).toEqual([]);
     },
   );
+  it("restores unchanged sidebar preferences refreshed after a roster denial", async () => {
+    const storage = disk();
+    const owner = createRelaySession(
+      {
+        viewer: viewer.pubkey,
+        relayAuthor: relay.pubkey,
+        async query(filters: readonly ReadFilter[]) {
+          if (filters.some((filter) => filter.kinds?.includes(39002)))
+            throw new ReadError("denied", "Removed");
+          return [];
+        },
+        media: () => undefined,
+        decodeSidebarPreferences: async () => preferences,
+      },
+      { persistence: storage, prepared: true },
+    );
+    owners.push(owner);
+    await owner.restore();
+    await owner.session.sidebarPreferences.refresh();
+    expect(storage.writeStartup).toHaveBeenCalledWith({
+      preferences: { savedAt: expect.any(Number), data: preferences },
+    });
+
+    owner.session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(owner.session.channels.list().status).toBe("error"),
+    );
+    expect(await storage.readStartup?.()).toBeUndefined();
+    await owner.session.sidebarPreferences.refresh();
+
+    const offline = setup(storage, true);
+    await offline.owner.restore();
+    expect(offline.owner.session.sidebarPreferences.snapshot()).toMatchObject({
+      cached: true,
+      data: preferences,
+    });
+    expect(offline.channels.list().channels).toEqual([]);
+  });
   it("transient discovery failure retains the readable snapshot for deliberate retry", async () => {
     const { owner, channels, membership, query } = setup();
     await owner.restore();

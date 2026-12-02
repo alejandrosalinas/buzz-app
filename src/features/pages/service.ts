@@ -6,6 +6,14 @@ import {
   type Contribution,
 } from "../../plugins/contributions.ts";
 import { isBundledOwner } from "../../plugins/provenance";
+import type { JsonValue, NavigationScope } from "../navigation/targets";
+
+type AdmittedMessageLink = Readonly<{
+  scope: NavigationScope;
+  channelId: string;
+  messageId: string;
+  threadRootId: string;
+}>;
 
 export type PageProps = {
   companion?: ReactNode | undefined;
@@ -41,7 +49,12 @@ export type Page = Readonly<{
   /** Opt in to versioned page routes. Validation is synchronous and side-effect-free. */
   route?: Readonly<{
     version: number;
-    validate(params: import("../navigation/targets").JsonValue): boolean;
+    validate(params: JsonValue): boolean;
+    /** Offer this page's route params for a verified Buzz message link. */
+    resolveMessageLink?(
+      link: AdmittedMessageLink,
+      signal: AbortSignal,
+    ): JsonValue | undefined | Promise<JsonValue | undefined>;
   }>;
   /** This page acknowledges its own domain reveal rather than just successful mounting. */
   handlesNavigation?: boolean;
@@ -50,9 +63,8 @@ export type Page = Readonly<{
    * listed in search and reachable by deep link or from another page.
    */
   primary?: boolean;
-  /** Preferred navigation location for a primary page: a row in the Messages
-   * sidebar (the default) or an app in the dock. `topbar` and `toolbar` are
-   * pre-dock aliases for `dock`, still accepted.
+  /** Retired. Every primary page is a row in the Messages sidebar's Plugins
+   * card; any value here is still accepted and changes nothing.
    */
   placement?: "sidebar" | "dock" | "topbar" | "toolbar";
   /**
@@ -83,8 +95,32 @@ export type PagesReader = {
  * system's toasts and dialogs work in it. */
 export type AppOverlay = Readonly<{ id: string; component: ComponentType }>;
 export type RegisteredOverlay = Contribution<AppOverlay>;
+/** Props for a plugin's quick view body. */
+export type QuickViewProps = {
+  /** Close the quick view, for example after its content opened something. */
+  close(): void;
+};
+/** A plugin's body for a host-drawn command palette style dialog. The host owns
+ * the frame, focus, Escape and outside clicks; the plugin owns only the body. */
+export type QuickView = Readonly<{
+  id: string;
+  /** The dialog's accessible name. The palette shows no visible header. */
+  title: string;
+  component: ComponentType<QuickViewProps>;
+}>;
+export type RegisteredQuickView = Contribution<QuickView>;
 export type Pages = PagesReader & {
   register(page: Page): void;
+  registerQuickView(view: QuickView): void;
+  /** Open one of the calling plugin's own quick views, replacing any other. */
+  openQuickView(id: string): void;
+  readonly quickViews: Readonly<{
+    snapshot: () => readonly RegisteredQuickView[];
+    subscribe: (listener: () => void) => () => void;
+    /** The open quick view, if it is still registered and active. */
+    open: () => RegisteredQuickView | undefined;
+    close: () => void;
+  }>;
   /** Bundled plugins only. */
   registerOverlay(overlay: AppOverlay): void;
   readonly overlays: Readonly<{
@@ -103,15 +139,77 @@ const dataImageUrl = /^data:image\/[\w.+-]+(?:;[^,]*)?,/i;
 export class PagesService extends Service implements Pages {
   private readonly contributions;
   private readonly overlayContributions;
+  private readonly quickViewContributions;
+  // Held in one object: plugins call through scoped views of this service.
+  private readonly quickViewState: {
+    key: string | undefined;
+    readonly listeners: Set<() => void>;
+  } = { key: undefined, listeners: new Set() };
   constructor(ctx: Context) {
     super(ctx, "pages");
     this.contributions = createContributions<Page>(ctx);
     this.overlayContributions = createContributions<AppOverlay>(ctx);
+    this.quickViewContributions = createContributions<QuickView>(ctx);
     // Read-only: registering goes through `registerOverlay`'s check.
     const { snapshot, subscribe } = this.overlayContributions;
     this.overlays = Object.freeze({ snapshot, subscribe });
+    const quickViews = this.quickViewContributions;
+    const openEntry = () =>
+      this.quickViewState.key === undefined
+        ? undefined
+        : quickViews
+            .snapshot()
+            .find((entry) => entry.key === this.quickViewState.key);
+    // A quick view whose plugin stops closes, and doesn't reopen on restart.
+    ctx.effect(() =>
+      quickViews.subscribe(() => {
+        if (this.quickViewState.key !== undefined && !openEntry())
+          this.setOpenQuickView(undefined);
+      }),
+    );
+    this.quickViews = Object.freeze({
+      snapshot: quickViews.snapshot,
+      subscribe: (listener: () => void) => {
+        const stop = quickViews.subscribe(listener);
+        this.quickViewState.listeners.add(listener);
+        return () => {
+          stop();
+          this.quickViewState.listeners.delete(listener);
+        };
+      },
+      open: openEntry,
+      close: () => this.setOpenQuickView(undefined),
+    });
   }
   readonly overlays;
+  readonly quickViews;
+  private setOpenQuickView(key: string | undefined) {
+    if (key === this.quickViewState.key) return;
+    this.quickViewState.key = key;
+    for (const listener of this.quickViewState.listeners) listener();
+  }
+  registerQuickView(view: QuickView) {
+    if (
+      !view ||
+      typeof view.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(view.id) ||
+      typeof view.title !== "string" ||
+      !view.title.trim() ||
+      typeof view.component !== "function"
+    )
+      throw new Error(
+        "A quick view needs an id, a title, and a React component function",
+      );
+    this.quickViewContributions.register(this.ctx, view);
+  }
+  openQuickView(id: string) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner) throw new Error("Only a plugin can open its quick views");
+    const key = `${owner.id}/${id}`;
+    if (!this.quickViewContributions.snapshot().some((e) => e.key === key))
+      throw new Error(`No active quick view ${key}`);
+    this.setOpenQuickView(key);
+  }
   registerOverlay(overlay: AppOverlay) {
     if (!this.ctx.pluginOwner || !isBundledOwner(this.ctx.pluginOwner))
       throw new Error("App overlays are available only to bundled plugins");
@@ -153,7 +251,9 @@ export class PagesService extends Service implements Pages {
       page.route &&
       (!Number.isSafeInteger(page.route.version) ||
         page.route.version < 1 ||
-        typeof page.route.validate !== "function")
+        typeof page.route.validate !== "function" ||
+        (page.route.resolveMessageLink !== undefined &&
+          typeof page.route.resolveMessageLink !== "function"))
     )
       throw new Error("Invalid page route contract");
     this.contributions.register(

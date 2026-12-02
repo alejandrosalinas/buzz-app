@@ -69,11 +69,15 @@ f.channels.set(general, {
   created: 1_790_000_000,
   updated: 1_790_000_000,
 });
+const planLink = docMarkdownLink(plan, f.origin);
+const sharedLink = new URLSearchParams(location.search).has("old-link")
+  ? planLink.replace("id=buzz.docs", "id=com.squareup.docs")
+  : planLink;
 f.accepted.push(
   message(
     f.carl,
     general,
-    `I’ve updated the ${docMarkdownLink(plan, f.origin)}. Open it beside this conversation to review the plan.`,
+    `I’ve updated the ${sharedLink}. Open it beside this conversation to review the plan.`,
     1_790_000_100,
   ),
 );
@@ -135,7 +139,7 @@ ctx.provide("agents", {
   subscribe: () => () => {},
 });
 const scope = ctx
-  .extend({ pluginOwner: { id: "com.squareup.docs", revision: "fixture" } })
+  .extend({ pluginOwner: { id: "buzz.docs", revision: "fixture" } })
   .plugin(docs);
 await scope;
 await ctx
@@ -191,7 +195,7 @@ Object.assign(window, {
 const docsTarget = {
   version: 1,
   kind: "page",
-  pluginId: "com.squareup.docs",
+  pluginId: "buzz.docs",
   pageId: "docs",
   scope: { viewer: f.viewer.pubkey, communityOrigin: f.origin },
 } as const;
@@ -204,7 +208,7 @@ function RoutedDocs({ Entry }: { Entry: ComponentType<PageProps> }) {
   useLayoutEffect(() => {
     if (
       state.entry.target.kind !== "page" ||
-      state.entry.target.pluginId !== "com.squareup.docs"
+      state.entry.target.pluginId !== "buzz.docs"
     )
       return;
     const binding = host.request(state.attempt, {

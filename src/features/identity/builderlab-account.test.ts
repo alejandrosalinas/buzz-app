@@ -641,12 +641,12 @@ describe("bind", () => {
     [
       "a verify for an account bound to another key",
       [answer(200, challenge), refusal(409, "identity_already_bound")],
-      "This Builderlab account is connected to another Buzz identity.",
+      "This Builderlab account already has a different Buzz identity. You may have used Buzz with this email on another device. Sign in with that identity’s private key, or try another email. If that doesn’t work, contact support.",
     ],
     [
       "a verify for a key bound to another account",
       [answer(200, challenge), refusal(409, "pubkey_already_bound")],
-      "This Buzz identity is connected to another Builderlab account.",
+      "This Buzz identity is already connected to a different Builderlab account. You may have signed in with a different email before. Try that one. If that doesn’t work, contact support.",
     ],
     // kgoose's codes the card lacks.
     [
@@ -738,13 +738,13 @@ describe("bind", () => {
     [
       "identity_already_bound",
       409,
-      "This Builderlab account is connected to another Buzz identity.",
+      "This Builderlab account already has a different Buzz identity. You may have used Buzz with this email on another device. Sign in with that identity’s private key, or try another email. If that doesn’t work, contact support.",
       false,
     ],
     [
       "pubkey_already_bound",
       409,
-      "This Buzz identity is connected to another Builderlab account.",
+      "This Buzz identity is already connected to a different Builderlab account. You may have signed in with a different email before. Try that one. If that doesn’t work, contact support.",
       false,
     ],
     // Defensive, not a kgoose reply: its identity routes never send `unknown`,
@@ -799,7 +799,7 @@ describe("bind", () => {
       [
         "pubkey_already_bound",
         409,
-        "This Buzz identity is connected to another Builderlab account.",
+        "This Buzz identity is already connected to a different Builderlab account. You may have signed in with a different email before. Try that one. If that doesn’t work, contact support.",
       ],
     ] as const) {
       warn.mockClear();
@@ -1074,7 +1074,7 @@ describe("unbind", () => {
       .catch((error: unknown) => error);
     expect(failed).toBeInstanceOf(Error);
     expect((failed as Error).message).toBe(
-      "Your Builderlab account is linked to a different key, so your new key can’t be linked.",
+      "Your Builderlab account now has a different Buzz identity, so this one can’t be connected to it. Sign in again to check, or contact support.",
     );
     expect((failed as { retryable?: unknown }).retryable).toBeUndefined();
     expect(sent.map(({ url }) => url)).toEqual([
@@ -1124,7 +1124,7 @@ describe("unbind", () => {
         "a third key",
         reply,
         bound("12".repeat(32)),
-        "Your Builderlab account is linked to a different key, so your new key can’t be linked.",
+        "Your Builderlab account now has a different Buzz identity, so this one can’t be connected to it. Sign in again to check, or contact support.",
       ],
     ]),
   )(

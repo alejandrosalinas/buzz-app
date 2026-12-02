@@ -783,6 +783,12 @@
   --neutral-standard-text: #0f0f0f; /* Designer-requested light primary text and inherited icons. */
   --bubble-neutral: #e9e9ea;
   --bubble-received: #f3f3f4;
+  /* Cards on the workspace sheet: a step quieter than the sheet. */
+  --sheet-card-fill: color-mix(
+    in srgb,
+    var(--bubble-received) 50%,
+    var(--neutral-1)
+  );
   /* Received bubbles on a raised sheet; light needs no separate step. */
   --bubble-received-raised: var(--bubble-received);
   --neutral-navigation-text: #404040; /* Tailwind neutral-700. */
@@ -831,6 +837,8 @@
   /* A reaction strip sits between a bubble and its chips, and a whole bubble
      under the pointer takes the quietest overlay of all. */
   --shade-soft-fill: rgb(0 0 0 / 6%);
+  /* Sinks a dark mode reaction pill below its bubble. */
+  --shade-deep-fill: rgb(0 0 0 / 12%);
   --tint-soft-fill: rgb(255 255 255 / 10%);
   --shade-quiet-fill: rgb(0 0 0 / 4%);
   --tint-quiet-fill: rgb(255 255 255 / 8%);
@@ -906,7 +914,7 @@
   /* --- Corner. Containers stop at 28px; pills/circles are separate shapes. */
   --corner-row: 1rem;
   --corner-control: 1.25rem;
-  --corner-container: 1.5rem;
+  --corner-container: 1rem;
   --corner-panel: 1.75rem;
   --corner-round: 9999rem;
 
@@ -916,6 +924,8 @@
   --time-state: 150ms;
   --time-panel-enter: 180ms;
   --time-settle: 220ms;
+  /* A long ease-out tail: it moves in about 200ms, then cushions into place. */
+  --time-glide: 400ms;
   --ease-state: ease;
   --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-settle: cubic-bezier(0.645, 0.045, 0.355, 1);
@@ -935,6 +945,11 @@
   --neutral-quiet-hover: #2e2e2e;
   --bubble-neutral: #2e2e2e;
   --bubble-received: #292929;
+  --sheet-card-fill: color-mix(
+    in srgb,
+    var(--bubble-received) 50%,
+    var(--neutral-3)
+  );
   /* Inline sheets are raised (#282828), where #292929 disappears. A bubble
      step of its own, not neutral-5, the pressed/selected gray. */
   --bubble-received-raised: #383838;
@@ -1107,11 +1122,13 @@
 :root {
   --surface-base: var(--neutral-2);
   --surface-panel: var(--neutral-1);
+  --surface-sheet-card: var(--sheet-card-fill);
   --surface-composer: var(--surface-panel);
   --surface-popover: var(--neutral-1);
   --surface-elevated-glass: var(--popover-glass-fill);
   --surface-inset: var(--neutral-2);
   --surface-inset-subtle: var(--neutral-inset-subtle);
+  --surface-preview-paper: var(--neutral-1);
   --surface-inverse: var(--neutral-11);
   --surface-text-selection: var(--neutral-12);
   --text-on-selection: var(--neutral-1);
@@ -1143,6 +1160,7 @@
   --affordance-message-own-highlight: var(--affordance-message-highlight);
   --affordance-reaction: var(--shade-soft-fill);
   --affordance-reaction-own: var(--affordance-reaction);
+  --affordance-agent-preview: var(--shade-soft-fill);
   /* Mentions are people, not links. Ordinary mentions stay neutral; a mention
      of you joins the strong group, because it asks for your attention. Own
      bubbles may override the -own trio to stay distinct from their fill. */
@@ -1311,8 +1329,10 @@
   --affordance-message-own-hover: var(--tint-quiet-fill);
   --affordance-message-highlight: var(--tint-fill);
   --affordance-message-own-highlight: var(--affordance-message-highlight);
-  --affordance-reaction: var(--tint-soft-fill);
+  /* Grey symbol emoji such as ➕ vanish on a lightened fill. */
+  --affordance-reaction: var(--shade-deep-fill);
   --affordance-reaction-own: var(--affordance-reaction);
+  --affordance-agent-preview: var(--tint-soft-fill);
   /* Ordinary mentions tint the dark fill they sit on. A mention of you takes
      the strong fill in both modes, because it asks for your attention. */
   --affordance-mention: var(--tint-fill);
@@ -1328,11 +1348,13 @@
   --shadow-panel: 0 0 0 1px rgba(255, 255, 255, 0.08);
   --surface-base: var(--neutral-1);
   --surface-panel: var(--neutral-3);
+  --surface-sheet-card: var(--sheet-card-fill);
   --surface-composer: var(--neutral-4);
   --surface-popover: var(--neutral-raised);
   --surface-elevated-glass: var(--popover-glass-fill);
   --surface-inset: var(--neutral-2);
   --surface-inset-subtle: var(--neutral-inset-subtle);
+  --surface-preview-paper: var(--neutral-2);
   --surface-inverse: var(--neutral-11);
   --surface-text-selection: var(--neutral-12);
   --text-on-selection: var(--neutral-1);
@@ -1588,6 +1610,7 @@
   --duration-state: var(--time-state);
   --duration-panel-enter: var(--time-panel-enter);
   --duration-settle: var(--time-settle);
+  --duration-glide: var(--time-glide);
   --duration-field-focus: var(--time-state);
   --easing-state: var(--ease-state);
   --easing-enter: var(--ease-enter);
@@ -1713,6 +1736,9 @@
   /* Corner counts keep a dark fill and readable accent ink in both modes. */
   --surface-dock-count: var(--mono-2-dark);
   --text-dock-count: var(--accent-link-dark);
+  /* A tile's corner count: the strong accent fill with its own ink. */
+  --surface-corner-count: var(--accent-9);
+  --text-corner-count: var(--accent-contrast);
   --text-sidebar-hover: var(--accent-12);
   --affordance-sidebar-hover: var(--accent-2);
   --affordance-accent-prominent: var(--accent-9);
@@ -1762,6 +1788,9 @@
   /* Corner counts keep a dark fill and readable accent ink in both modes. */
   --surface-dock-count: var(--mono-2-dark);
   --text-dock-count: var(--accent-link-dark);
+  /* A tile's corner count: the strong accent fill with its own ink. */
+  --surface-corner-count: var(--accent-9);
+  --text-corner-count: var(--accent-contrast);
   --text-sidebar-hover: var(--accent-12);
   --affordance-sidebar-hover: var(--accent-3);
   --affordance-accent-prominent: var(--accent-9);
@@ -1813,7 +1842,7 @@
   --accent-link-hover-dark: var(--magenta-link-hover-dark);
   --accent-overlay-dark: var(--shade-strong-fill);
   --accent-overlay-hover-dark: var(--shade-strong-hover-fill);
-  --accent-overlay-soft-dark: var(--shade-soft-fill);
+  --accent-overlay-soft-dark: var(--shade-deep-fill);
   --accent-overlay-quiet-dark: var(--shade-quiet-fill);
   --accent-overlay-highlight-dark: var(--shade-fill);
 }
@@ -1860,7 +1889,7 @@
   --accent-link-hover-dark: var(--iris-link-hover-dark);
   --accent-overlay-dark: var(--shade-strong-fill);
   --accent-overlay-hover-dark: var(--shade-strong-hover-fill);
-  --accent-overlay-soft-dark: var(--shade-soft-fill);
+  --accent-overlay-soft-dark: var(--shade-deep-fill);
   --accent-overlay-quiet-dark: var(--shade-quiet-fill);
   --accent-overlay-highlight-dark: var(--shade-fill);
 }
@@ -1907,7 +1936,7 @@
   --accent-link-hover-dark: var(--cobalt-link-hover-dark);
   --accent-overlay-dark: var(--shade-strong-fill);
   --accent-overlay-hover-dark: var(--shade-strong-hover-fill);
-  --accent-overlay-soft-dark: var(--shade-soft-fill);
+  --accent-overlay-soft-dark: var(--shade-deep-fill);
   --accent-overlay-quiet-dark: var(--shade-quiet-fill);
   --accent-overlay-highlight-dark: var(--shade-fill);
 }
@@ -1954,7 +1983,7 @@
   --accent-link-hover-dark: var(--bee-link-hover-dark);
   --accent-overlay-dark: var(--shade-fill);
   --accent-overlay-hover-dark: var(--shade-hover-fill);
-  --accent-overlay-soft-dark: var(--shade-soft-fill);
+  --accent-overlay-soft-dark: var(--shade-deep-fill);
   --accent-overlay-quiet-dark: var(--shade-quiet-fill);
   --accent-overlay-highlight-dark: var(--shade-fill);
 }
@@ -2002,7 +2031,7 @@
   --accent-link-hover-dark: var(--citrus-link-hover-dark);
   --accent-overlay-dark: var(--shade-fill);
   --accent-overlay-hover-dark: var(--shade-hover-fill);
-  --accent-overlay-soft-dark: var(--shade-soft-fill);
+  --accent-overlay-soft-dark: var(--shade-deep-fill);
   --accent-overlay-quiet-dark: var(--shade-quiet-fill);
   --accent-overlay-highlight-dark: var(--shade-fill);
 }
@@ -2049,7 +2078,7 @@
   --accent-link-hover-dark: var(--mono-link-hover-dark);
   --accent-overlay-dark: var(--shade-fill);
   --accent-overlay-hover-dark: var(--shade-hover-fill);
-  --accent-overlay-soft-dark: var(--shade-soft-fill);
+  --accent-overlay-soft-dark: var(--shade-deep-fill);
   --accent-overlay-quiet-dark: var(--shade-quiet-fill);
   --accent-overlay-highlight-dark: var(--shade-fill);
 }
@@ -2145,6 +2174,8 @@
   --color-surface-sidebar-selected: var(--surface-sidebar-selected);
   --color-surface-dock-count: var(--surface-dock-count);
   --text-color-dock-count: var(--text-dock-count);
+  --color-surface-corner-count: var(--surface-corner-count);
+  --text-color-corner-count: var(--text-corner-count);
   --color-affordance-sidebar-hover: var(--affordance-sidebar-hover);
   --text-color-message-own: var(--text-message-own);
   --text-color-message-link-own: var(--text-message-link-own);

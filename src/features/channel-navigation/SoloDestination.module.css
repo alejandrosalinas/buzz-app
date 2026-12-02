@@ -126,8 +126,9 @@
   }
 
   .leading:has(> [data-solo-disclosure]:focus),
-  [class~="navigation-section-heading"]:is(:hover, :has(:focus-visible))
-    .leading:not(:has(> [data-solo-leading-action]:focus-visible)) {
+  /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoid [class~=] with :has() in Chromium. */
+  :global(.navigation-section-heading):is(:hover, :has(:focus-visible))
+  .leading:not(:has(> [data-solo-leading-action]:focus-visible)) {
     > [data-solo-leading-action] {
       opacity: 0;
     }

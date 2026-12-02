@@ -39,6 +39,8 @@ Never use `git stash`; worktrees share one stash list.
 - **UI.** Read the [design guide](src/shared/design-system/DESIGN.md) before
   any UI change. Use shared components, tokens and Tabler icons from
   `src/shared/design-system/icons`; don't restyle shared controls locally.
+  For panels opened from conversations, see
+  [Inline panel sheets](src/shared/design-system/DESIGN.md#inline-panel-sheets).
 - **Hosts.** Product logic lives once in `src/features/`. The desktop and
   browser hosts own only I/O and secrets.
 - **Relay load.** Every client reconnects at once after a relay restart, so

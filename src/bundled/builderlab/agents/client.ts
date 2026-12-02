@@ -7,6 +7,10 @@ import type {
   HostResponse,
   NipOaAuthorization,
 } from "../../../features/host/service";
+import {
+  IDENTITY_ALREADY_BOUND,
+  PUBKEY_ALREADY_BOUND,
+} from "../communities/api";
 import { managementTimestamp } from "../management-date";
 import {
   sessionTarget,
@@ -145,10 +149,8 @@ export function isRetryableAgentRead(error: unknown): boolean {
 }
 
 const LINK_ERRORS: Record<string, string> = {
-  identity_already_bound:
-    "This Builderlab account is linked to a different Buzz identity.",
-  pubkey_already_bound:
-    "This Buzz identity is linked to a different Builderlab account.",
+  identity_already_bound: IDENTITY_ALREADY_BOUND,
+  pubkey_already_bound: PUBKEY_ALREADY_BOUND,
 };
 
 // Sign-in and the activation guard can overlap, also through different clients

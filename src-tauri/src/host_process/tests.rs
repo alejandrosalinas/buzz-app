@@ -483,6 +483,37 @@ fn a_bundled_program_runs_from_the_app_bin_never_path() {
     assert!(program_path(&process(false), || unreachable!(), path).is_ok());
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn on_linux_the_plugins_path_picks_a_path_program() {
+    let composed = tempfile::tempdir().unwrap();
+    let plugin = tempfile::tempdir().unwrap();
+    for (directory, says) in [(&composed, "composed"), (&plugin, "plugin")] {
+        crate::test_executable::write_executable(
+            &directory.path().join("tool"),
+            format!("#!/bin/sh\necho {says}\n"),
+        );
+    }
+    let declared: HostProcess =
+        serde_json::from_value(serde_json::json!({ "id": "tool", "program": "tool" })).unwrap();
+    let path = composed.path().as_os_str();
+    let mut command = Command::new(program_path(&declared, || unreachable!(), path).unwrap());
+    set_environment(
+        &mut command,
+        &[],
+        &Default::default(),
+        path,
+        &HashMap::from([(
+            "PATH".to_string(),
+            Some(plugin.path().to_string_lossy().into_owned()),
+        )]),
+        "0.0.0",
+    )
+    .unwrap();
+    let output = command.output().await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "plugin\n");
+}
+
 #[test]
 fn artifacts_may_be_under_home() {
     let process = |path: &str| -> HostProcess {
@@ -497,7 +528,12 @@ fn artifacts_may_be_under_home() {
         PathBuf::from(path(at_home(process("~/tools/agent")).unwrap())),
         expand_home("~").unwrap().join("tools/agent")
     );
-    assert_eq!(path(at_home(process("/opt/agent")).unwrap()), "/opt/agent");
+    let absolute = if cfg!(windows) {
+        r"C:\opt\agent"
+    } else {
+        "/opt/agent"
+    };
+    assert_eq!(path(at_home(process(absolute)).unwrap()), absolute);
 }
 
 #[cfg(unix)]

@@ -192,7 +192,7 @@ pub(crate) async fn federated_identity_request(
     // A refusal here (including 401) belongs to this call only. Only the
     // adapter's session and assertion routes decide that the session ended,
     // so a 401 asks the session route once.
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = dirs::home_dir();
     let response = forward(destination, &token, request, home.as_deref()).await?;
     // Only the adapter's session route ends the session; an Apps refusal is
     // checked there too.
@@ -822,7 +822,7 @@ mod tests {
             String::from_utf8_lossy(&seen).into_owned()
         });
         let home = tempfile::tempdir().unwrap();
-        let home = home.path().canonicalize().unwrap();
+        let home = dunce::canonicalize(home.path()).unwrap();
         let archive = home.join("artifact.tar.gz");
         std::fs::write(&archive, b"archive-bytes").unwrap();
         let mut request = apps_request("/v1/agent/apps/a1/deploy");

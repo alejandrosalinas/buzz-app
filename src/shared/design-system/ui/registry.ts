@@ -419,7 +419,13 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "Show a quiet item count, such as drafts, at the end of a navigation row.",
     behavior:
       "Image role with an exact spoken count; caps the visible number at 99+. Not interactive.",
-    variants: ["single digit", "multiple digits", "capped", "selected row"],
+    variants: [
+      "single digit",
+      "multiple digits",
+      "capped",
+      "selected row",
+      "corner",
+    ],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",
@@ -668,9 +674,9 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     slug: "shimmer-text",
     name: "ShimmerText",
     purpose:
-      "Give a short live-work label, such as an agent's current step, a moving sheen while that work is live.",
+      "Give a short live-work label, such as an agent's current step, a glow from metadata to standard text while that work is live.",
     behavior:
-      "CSS-only decorative motion over subtle-to-standard text roles. Reduced motion shows plain text; the caller decides when work is live.",
+      "CSS-only crossfade between opaque text roles, animating only opacity so it stays on the compositor while agents work. Reduced motion and forced colors show plain text; the caller decides when work is live.",
     variants: ["active (default)", "inactive", "reduced motion"],
     status: "proposed",
     collection: "components",

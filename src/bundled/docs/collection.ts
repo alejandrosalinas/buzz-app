@@ -29,6 +29,7 @@ function cancelledRead(error: unknown) {
 export function useDocsCollection(workspace: DocsWorkspace) {
   const current = useRef<DocsPage>({ docs: [], more: false });
   const [collection, publish] = useState(current.current);
+  const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [needsRefresh, setNeedsRefresh] = useState(false);
@@ -117,6 +118,7 @@ export function useDocsCollection(workspace: DocsWorkspace) {
         );
         for (const doc of page.docs) revoked.current.delete(doc.channel);
         if (!more) setNeedsRefresh(false);
+        setLoaded(true);
         setCollection((old) => ({
           ...page,
           docs: more
@@ -244,7 +246,16 @@ export function useDocsCollection(workspace: DocsWorkspace) {
     !error &&
     (needsRefresh ||
       (liveInterrupted && (!loading || collection.docs.length > 0)));
-  return { collection, loading, error, showRefresh, load, changed, remove };
+  return {
+    collection,
+    loaded,
+    loading,
+    error,
+    showRefresh,
+    load,
+    changed,
+    remove,
+  };
 }
 
 /** Resolve retained titles only when browsing Trash, in batches of exact revision IDs. */

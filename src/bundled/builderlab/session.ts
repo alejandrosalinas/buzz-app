@@ -56,6 +56,9 @@ export type BuilderlabSession = Readonly<{
   /** The API of the sign-in server it uses, when not the build's; see
    * `sessionTarget`. */
   target?: string | undefined;
+  /** The suffix of the hosted communities its server creates, from its
+   * wildcard community host, when it has one. */
+  hostSuffix?: string | undefined;
   /** Also keeps permissions fresh: reading a signed-in snapshot whose
    * permissions are over a minute old starts re-reading them, and the
    * snapshot says `checkingPermissions` until that settles. */
@@ -288,6 +291,12 @@ export function createNativeSession(
       const authority = identity.snapshot().authority;
       return authority ? serverName(authority) : undefined;
     },
+    get hostSuffix() {
+      return identity
+        .snapshot()
+        .authority?.communityHosts.find((host) => host.startsWith("*."))
+        ?.slice(2);
+    },
     snapshot() {
       if (
         credential &&
@@ -413,6 +422,38 @@ export function createNativeSession(
   return session;
 }
 
+/** How long `signInAgain` waits for its sign-out before giving up. */
+export const SIGN_OUT_WAIT_MS = 10_000;
+
+/**
+ * "Sign in with a different email": signs out of the shared sign-in, then
+ * starts a new one once the sign-out lands. After an explicit sign-out the
+ * browser asks for credentials, so it can't finish as the account just left.
+ * Only the Builderlab sign-in ends; this computer's Buzz key stays. A sign-out
+ * that fails, or doesn't land in time, starts nothing, and a later sign-out
+ * can't start one either.
+ */
+export function signInAgain(session: BuilderlabSession) {
+  if (session.snapshot().status !== "signed-in") {
+    void session.signIn();
+    return;
+  }
+  // A session that follows the selected community can move to another
+  // server meanwhile; that server's sign-in is not this one's to start.
+  const target = session.target;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = session.subscribe(() => {
+    const now = session.snapshot().status;
+    if (now === "signed-in" && session.target === target) return;
+    stop();
+    clearTimeout(timer);
+    if (now === "signed-out" && session.target === target)
+      void session.signIn();
+  });
+  timer = setTimeout(stop, SIGN_OUT_WAIT_MS);
+  session.signOut();
+}
+
 /** The Builderlab API a session's account belongs to: saved agents and
  * registrations are scoped to it. */
 export const sessionTarget = (session: BuilderlabSession) =>
@@ -513,6 +554,9 @@ export function followCommunity(
   return {
     get providerName() {
       return current().providerName;
+    },
+    get hostSuffix() {
+      return current().hostSuffix;
     },
     get target() {
       return current().target;

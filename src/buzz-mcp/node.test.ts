@@ -222,6 +222,22 @@ it("reports a media folder it cannot write as a tool error", async () => {
   await rm(dir, { recursive: true });
 });
 
+it("stops a query when its caller aborts", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  fetch.mockImplementationOnce(
+    (_url, init) =>
+      new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason),
+        ),
+      ),
+  );
+  const stop = new AbortController();
+  const read = client().query([{ kinds: [30382] }], { signal: stop.signal });
+  stop.abort();
+  await expect(read).rejects.toThrow();
+});
+
 it("searches profile names, signed, and reports a community without the search", async () => {
   const wes = signed(owner, { kind: 0, content: '{"name":"Wes"}', tags: [] });
   const fetch = vi.mocked(globalThis.fetch);

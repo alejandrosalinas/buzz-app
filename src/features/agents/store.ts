@@ -7,6 +7,7 @@ import { sourceCompleted, sourceSignature } from "./attention";
 // relay-backed store can replace this later without changing the record shape.
 import {
   OBJECT_LIMIT,
+  nextOccurrence,
   timerState,
   validateObject,
   type AttentionObject,
@@ -283,6 +284,15 @@ function readRecord(
       };
       object = { ...stored, value: watch };
     }
+    // A scheduled timer carries its run state, which an older writer keeps
+    // with the timer it cannot read while dropping the record's timers.
+    if (object?.value?.type === "timer" && "timer_state" in object.value) {
+      const { timer_state, ...timer } = object.value as typeof object.value & {
+        timer_state: TimerState;
+      };
+      record = { ...record, timers: { [slug]: timer_state, ...record.timers } };
+      object = { ...object, value: timer };
+    }
     const modifiedAt = Number.isSafeInteger(object?.modifiedAt)
       ? object.modifiedAt
       : 0;
@@ -451,13 +461,18 @@ export function recordText({ skipped, ...record }: AgentRecord) {
             const { paused, ...interest } = value;
             return [slug, paused ? object : { ...object, value: interest }];
           }
+          const state = record.timers?.[slug];
+          const carried =
+            value.type === "timer" && value.schedule && state
+              ? { ...value, timer_state: state }
+              : value;
           return [
             slug,
             enveloped.has(slug)
               ? {
                   ...object,
                   value: {
-                    ...value,
+                    ...carried,
                     interest_paused: {
                       ...(record.timers?.[slug] && {
                         timer: record.timers[slug],
@@ -471,7 +486,7 @@ export function recordText({ skipped, ...record }: AgentRecord) {
                     },
                   },
                 }
-              : object,
+              : { ...object, value: carried },
           ];
         }),
       ),
@@ -544,7 +559,7 @@ export function setAttention(
           ...timers,
           [slug]:
             state && prior?.type === "timer"
-              ? rearmed(value, state, schedule)
+              ? rearmed(value, state, now, schedule, prior)
               : timerState(value, undefined, now),
         }
       : timers;
@@ -701,16 +716,31 @@ export function writeUnfinished(
   return storage.set(UNFINISHED_KEY, JSON.stringify({ version: 1, agents }));
 }
 
-/** `state` for the edited `timer`: unchanged unless it was rearmed. */
+/** `state` for the edited `timer`: unchanged unless it was rearmed, or its
+ * calendar schedule changed, which moves the next run to the new schedule's
+ * first time after `now`, or after a future `armed_at`, and keeps the
+ * occurrences already used. */
 function rearmed(
   timer: TimerWatch,
   state: TimerState,
+  now: number,
   schedule?: "rearm" | "restart",
+  prior?: TimerWatch,
 ): TimerState {
+  if (
+    !schedule &&
+    state.armedAt === timer.armed_at &&
+    prior &&
+    JSON.stringify(prior.schedule) !== JSON.stringify(timer.schedule)
+  )
+    return {
+      ...state,
+      nextDue: nextOccurrence(timer, Math.max(now, timer.armed_at)),
+    };
   if (!schedule && state.armedAt === timer.armed_at) return state;
   return {
     armedAt: timer.armed_at,
-    nextDue: timer.armed_at + timer.interval_secs,
+    nextDue: nextOccurrence(timer, timer.armed_at),
     used: schedule === "restart" ? 0 : state.used,
   };
 }

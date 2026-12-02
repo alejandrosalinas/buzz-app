@@ -25,7 +25,8 @@ import {
   type TranscriptItem,
   type TranscriptTurn,
 } from "./activity-transcript";
-import { MAX_MARKDOWN_LENGTH, scanMarkdown } from "../relay/message-content";
+import { MAX_MARKDOWN_LENGTH } from "../relay/message-content";
+import { guardDocument } from "../markdown/guard";
 import {
   MarkdownDocument,
   sharedComponents,
@@ -862,7 +863,7 @@ const CAPABILITIES = { copy: true };
 /** Agent replies are Markdown; remote images stay unloaded. */
 function Reply({ text }: { text: string }) {
   const bounded = useMemo(
-    () => text.length <= MAX_MARKDOWN_LENGTH && !scanMarkdown(text).tooDeep,
+    () => guardDocument(text, PROFILE, { chars: MAX_MARKDOWN_LENGTH }),
     [text],
   );
   if (!bounded) return <div className={styles.plain}>{text}</div>;
@@ -1013,7 +1014,7 @@ function Tool({ item, agentName }: { item: ToolItem; agentName: string }) {
       {item.children?.length ? (
         <div className={styles.section}>
           <p className="text-body text-secondary">
-            Calls recorded during this script
+            {item.childrenLabel || "Calls recorded during this script"}
           </p>
           {item.children.map((child) => (
             <Entry key={child.id} item={child} agentName={agentName} />

@@ -318,6 +318,35 @@ it("lists drafts first and opens a thread draft from its preview at its root", a
   expect(screen.getByText("Finish launch reply")).toBeInTheDocument();
 });
 
+it("continues a new message's draft, which has no channel yet, on New message", async () => {
+  saved(`direct-message:draft:${scout}.${friend}`, "Kickoff agenda");
+  const h = harness();
+  const Page = h.page.component;
+  render(<Page />);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Continue draft in Sam Okafor: Kickoff agenda",
+    }),
+  );
+  await waitFor(() =>
+    expect(h.open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "page",
+        pageId: "channels",
+        scope: { viewer, communityOrigin: origin },
+        route: {
+          version: 1,
+          params: {
+            kind: "new-message",
+            to: [scout, friend],
+            at: expect.any(Number),
+          },
+        },
+      }),
+    ),
+  );
+});
+
 it("clears only the chosen draft from the keyboard, without opening it", async () => {
   const user = userEvent.setup();
   saved("draft:team", "Channel note");

@@ -5,8 +5,9 @@ preview installs automatically. **Stable** releases (and betas) are cut by an
 admin from a tag, and reach installed apps only after a second, approved step
 promotes them to the stable updater feed.
 
-Each build has one updater feed compiled in, and the app keeps no channel
-setting: the build someone installs decides where it updates from.
+Public builds use one compiled updater feed. Distributors can also supply
+[selectable channels](#distributor-channel-selection). Without that setting,
+the installed build decides which feed Buzz uses.
 
 | Feed | URL |
 | --- | --- |
@@ -28,6 +29,42 @@ blocks the whole release; nothing publishes partially.
 - **Leave:** install the release marked **Latest**. This installs an older
   version over a newer one, and a preview may have changed local data in a way
   the older build can't read.
+
+## Distributor channel selection
+
+A distributor can opt into channel selection with the native release-build
+process variable `BUZZ_UPDATER_CHANNELS`. For example:
+
+```json
+[
+  { "id": "stable", "label": "Stable", "endpoint": "https://updates.example.org/stable/latest.json" },
+  { "id": "beta", "label": "Beta", "endpoint": "https://updates.example.org/beta/latest.json" }
+]
+```
+
+Supply the existing `BUZZ_UPDATER_PUBLIC_KEY` and `BUZZ_UPDATER_ENDPOINT` inputs
+and matching `plugins.updater` configuration too. The endpoint must match one
+entry; that entry is the default when no choice has been saved. All channels
+must serve builds with the same app/data identity and updater signing key.
+Keep channel IDs stable across releases. Each destination build must retain the
+channel list to keep offering the choice. No public release workflow enables
+this setting automatically.
+
+Settings → Software updates shows **Update channel** for configured builds.
+The choice is saved in this app's local WebView storage on this device, across
+restarts and updates. It is not an account or community setting. Changing it
+discards an update ready from the previous channel. It does not start a check,
+install, or restart. Use **Check for updates**, or wait for the next hourly check.
+The choice is unavailable during download or installation. Checks already in
+flight cannot offer an update from the old channel after a switch.
+
+Only versions newer than the running version are offered. Switching from a
+beta to stable therefore waits until the stable feed has a newer version;
+it does not downgrade the app or its local data. An unsupported saved channel
+or unreadable choice pauses checks until the user selects a supported channel.
+A failed save leaves the active choice unchanged and shows an error.
+Builds without `BUZZ_UPDATER_CHANNELS` continue to use their fixed endpoint and
+ignore any saved choice.
 
 ## Previews
 
@@ -169,6 +206,11 @@ A repository admin does these before the first release:
 4. Check provider sessions, HTTP MCP, steering and cancellation, and session
    history. One check is known to fail upstream in every version so far: Goose
    saves the MCP server's URL and bearer header in session data.
+
+For a local Goose rig, `GOOSE_ACP_BIN=/abs/path/goose-acp just desktop` stages
+that executable instead, with the same macOS system-library check. Only `--dev`
+runs accept it; a package build refuses it. The next run without it restores the
+pinned bytes.
 
 **buzz CLI.** Every package ships `buzz` at
 `Buzz.app/Contents/Resources/bin/buzz` (`bin\buzz.exe` on Windows). It's built

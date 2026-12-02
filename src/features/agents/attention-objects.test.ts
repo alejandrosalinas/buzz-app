@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EventWatch, TimerWatch } from "./attention";
+import type { EventWatch, IntervalTimer } from "./attention";
 import {
   AGENT_BYTES,
   ABSENT,
@@ -24,7 +24,7 @@ const watch = (patch: Partial<EventWatch> = {}): EventWatch => ({
   kinds: [9],
   ...patch,
 });
-const timer = (patch: Partial<TimerWatch> = {}): TimerWatch => ({
+const timer = (patch: Partial<IntervalTimer> = {}): IntervalTimer => ({
   type: "timer",
   interest_id: "triage",
   prompt: "check",

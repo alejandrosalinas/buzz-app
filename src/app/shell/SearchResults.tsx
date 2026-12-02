@@ -8,7 +8,9 @@ import { publicKeyLabels } from "../../shared/identity/public-key";
 import {
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -128,7 +130,11 @@ import {
   searchDebounce,
   searchable,
 } from "../../shared/search-debounce";
-import { matchPerson, normalizeName } from "../../features/search/person-match";
+import {
+  matchPerson,
+  normalizeName,
+  peopleSearch,
+} from "../../features/search/person-match";
 import {
   personKey,
   rankPeople,
@@ -806,12 +812,13 @@ export function SearchResults({
   const [movedFor, setMovedFor] = useState<string>();
   if (movedFor !== undefined && movedFor !== searchKey) setMovedFor(undefined);
   // The search whose relay hits stopped waiting for a rerank.
-  const [releasedFor, setReleasedFor] = useState<string>();
+  const releasedRef = useRef<string>(undefined);
+  const [, release] = useReducer((count: number) => count + 1, 0);
   // Where device rows first placed Messages among the sections, by search.
-  const [messageStrengthFor, setMessageStrengthFor] = useState<{
+  const messageStrengthRef = useRef<{
     key: string;
     strength: number;
-  }>();
+  }>(undefined);
   // This device's matches show on every key, and the relay's join below them
   // (device-merge.ts). An author or date filter, an `in:` that names no
   // single conversation, or quotes and `-` exclusions, which the fuzzy match
@@ -842,17 +849,19 @@ export function SearchResults({
       deviceIndex ? searchDebounce(() => setAskedFor(searchKey)) : undefined,
     [deviceIndex, searchKey],
   );
-  const [merge, setMerge] = useState<DeviceMerge>();
+  const mergeRef = useRef<DeviceMerge>(undefined);
   // With the setting off there is no merge, and the relay's hits show as on main.
   const nextMerge =
     deviceFirst &&
-    nextDeviceMerge(merge, {
+    nextDeviceMerge(mergeRef.current, {
       key: searchKey,
       device: deviceMessages,
       asked: askedFor === searchKey || !search.loading,
       moved: movedFor === searchKey,
     });
-  if (nextMerge && nextMerge !== merge) setMerge(nextMerge);
+  useLayoutEffect(() => {
+    if (nextMerge) mergeRef.current = nextMerge;
+  });
   const messageHits = nextMerge
     ? mergedMessages(nextMerge, search.messages, (message) => {
         if (offline) return false;
@@ -1455,18 +1464,21 @@ export function SearchResults({
     : picked;
   const rankedPeople = rankPeople(people, peopleNeedle, usage, pickedPerson);
   // Each person's live one-to-one DM, the one their row opens.
-  const liveDms = new Map<string, ChannelSummary>();
-  for (const channel of list.channels) {
-    const [only] = channel.participants ?? [];
-    if (
-      channel.channelType === "dm" &&
-      !channel.archived &&
-      channel.participants?.length === 1 &&
-      only &&
-      !liveDms.has(only)
-    )
-      liveDms.set(only, channel);
-  }
+  const liveDms = useMemo(() => {
+    const map = new Map<string, ChannelSummary>();
+    for (const channel of list.channels) {
+      const [only] = channel.participants ?? [];
+      if (
+        channel.channelType === "dm" &&
+        !channel.archived &&
+        channel.participants?.length === 1 &&
+        only &&
+        !map.has(only)
+      )
+        map.set(only, channel);
+    }
+    return map;
+  }, [list.channels]);
   // A person's row opens your live DM with them, so that DM needs no row of
   // its own. An agent's "New chat" row goes somewhere else, so its DM stays.
   const listedPeople = new Set(rankedPeople.map(({ person }) => person.pubkey));
@@ -1788,7 +1800,11 @@ export function SearchResults({
   }: (typeof rankedPeople)[number]): SearchDestination & {
     score: number;
   } => {
-    const matches = matchPerson(person.label, peopleNeedle)?.positions;
+    const matches = matchPerson(
+      person.label,
+      peopleNeedle,
+      peopleSearch,
+    )?.positions;
     const key = personKey(person.pubkey);
     const newSession = !!openAgentSession && sessionAgents.has(person.pubkey);
     const dm = liveDms.get(person.pubkey);
@@ -1870,8 +1886,8 @@ export function SearchResults({
   // People and the conversations you have with them are one list, in the
   // People order: a one-to-one DM is the closest relationship (band 0) and a
   // group DM the next (band 1), as the exact name and the earlier pick lead
-  // either way. A DM found only by a looser match than any person can have
-  // (inside a word, initials, words in any order) follows every person.
+  // either way. A DM found only by a looser match than a later word (inside a
+  // word, initials, words in any order) follows every person.
   // Equal places put the most recent conversation first.
   const recency = (channel: ChannelSummary | undefined) =>
     channel ? (channel.lastActivityAt ?? channel.updatedAt ?? 0) : 0;
@@ -1887,17 +1903,30 @@ export function SearchResults({
             : 0;
     return band * 10 + dmRank(channel);
   };
-  const personResults = [
+  // People match by username and verified full name too, so the group grades
+  // by the best match among its shown rows, not the label of its first row: a
+  // person's own match, or a DM's match on its name. A name that starts with
+  // the text, a later word or the words in any order, or else part of a name.
+  const personTier = (rank: number) =>
+    rank <= MatchRank.prefix
+      ? rank
+      : rank <= 4
+        ? MatchRank.wordStart
+        : MatchRank.substring;
+  const shownPeople = [
     ...rankedPeople
       .filter(({ person }) => !person.agent)
       .map((row) => ({
         order: row.order,
         recent: recency(liveDms.get(row.person.pubkey)),
+        tier: personTier(row.rank),
         row: () => personDestination(row),
       })),
     ...dmResults.map((channel) => ({
       order: dmOrder(channel),
       recent: recency(channel),
+      tier:
+        rankName(names.get(channel.id) ?? channel.name) ?? MatchRank.substring,
       row: () => ({
         ...conversationDestination(channel),
         score: dmRank(channel),
@@ -1905,8 +1934,11 @@ export function SearchResults({
     })),
   ]
     .sort((a, b) => a.order - b.order || b.recent - a.recent)
-    .slice(0, PERSON_ROWS)
-    .map(({ row }) => row());
+    .slice(0, PERSON_ROWS);
+  const personResults = shownPeople.map(({ row }) => row());
+  const peopleTier = shownPeople.length
+    ? Math.min(...shownPeople.map(({ tier }) => tier))
+    : undefined;
   const suggestions = channels
     .filter(
       (channel) =>
@@ -1920,7 +1952,8 @@ export function SearchResults({
   // Other unread conversations lead an empty search, so Enter opens the
   // first, unless turned off: DMs, then mentions of you, then threads you're
   // in, then the rest, each most recent first. Muted ones stay quiet, as in
-  // the app's unread indicator, except for a mention of you.
+  // the app's unread indicator, except for a mention of you or a message
+  // marked unread, which keeps its own tier.
   const unreadFirst = useUnreadFirstPreference().enabled;
   const unreadIds = useUnreadChannelIds(
     session.unread,
@@ -1938,7 +1971,9 @@ export function SearchResults({
     unreadFirst &&
     id !== currentChannelId &&
     unreadIds.has(id) &&
-    (!muted.includes(id) || !!reasons.get(id)?.mention);
+    (!muted.includes(id) ||
+      !!reasons.get(id)?.mention ||
+      !!reasons.get(id)?.marked);
   const tier = ({ id, channelType }: ChannelSummary) =>
     channelType === "dm"
       ? 0
@@ -2099,7 +2134,7 @@ export function SearchResults({
         member: !!channel && joined(channel),
       };
     },
-    held: movedFor === searchKey || releasedFor === searchKey,
+    held: movedFor === searchKey || releasedRef.current === searchKey,
   });
   // Under device rows, the relay's join once, already reranked. A rerank
   // that runs past RERANK_WAIT lets them in as they came and is dropped.
@@ -2110,14 +2145,19 @@ export function SearchResults({
   );
   const deviceShown = rerank.messages.filter(({ id }) => deviceIds.has(id));
   const joining =
-    releasedFor !== searchKey &&
+    releasedRef.current !== searchKey &&
     deviceShown.length > 0 &&
     deviceShown.length < rerank.messages.length;
   const waiting = joining && rerank.pending;
-  if (joining && !waiting) setReleasedFor(searchKey);
+  useLayoutEffect(() => {
+    if (joining && !waiting) releasedRef.current = searchKey;
+  });
   useEffect(() => {
     if (!waiting) return;
-    const timer = setTimeout(() => setReleasedFor(searchKey), RERANK_WAIT);
+    const timer = setTimeout(() => {
+      releasedRef.current = searchKey;
+      release();
+    }, RERANK_WAIT);
     return () => clearTimeout(timer);
   }, [waiting, searchKey]);
   const shownHits = waiting ? deviceShown : rerank.messages;
@@ -2128,8 +2168,7 @@ export function SearchResults({
     const name = resolveName(
       displayId,
       profiles.get(displayId)?.name ?? displayId.slice(0, 10),
-      list.channels.find((channel) => channel.id === message.channelId)
-        ?.members ?? noMembers,
+      channel?.members ?? noMembers,
     );
     const text = message.text || message.preview;
     const shown = snippet(text, terms);
@@ -2409,14 +2448,7 @@ export function SearchResults({
       destinations: personResults,
       headingStatus: slowPeople ? "Searching…" : undefined,
       best: Math.min(...personResults.map(({ score }) => score)),
-      // A closer person can lead with a weaker match; the heading and the
-      // group's strength describe the best match.
-      bestLabel: personResults.reduce<
-        (typeof personResults)[number] | undefined
-      >(
-        (best, row) => (!best || row.score < best.score ? row : best),
-        undefined,
-      )?.label,
+      nameTier: peopleTier,
     },
     {
       label: "Pages",
@@ -2451,10 +2483,9 @@ export function SearchResults({
         Number(b.lead) - Number(a.lead) ||
         (a.lead ? 0 : a.best - b.best),
     )
-    .map(({ best, lead, named, bestLabel, ...group }) => {
+    .map(({ best, lead, named, nameTier, ...group }) => {
       const top = group.destinations[0];
-      const label = bestLabel ?? top?.label;
-      const tier = label !== undefined ? rankName(label) : undefined;
+      const tier = nameTier ?? (top ? rankName(top.label) : undefined);
       const remembered =
         !!top && (top.key === picked || top.key === pickedPerson);
       const why = named
@@ -2492,11 +2523,16 @@ export function SearchResults({
   // Once device rows show, Messages keeps the place they gave it for this
   // search: the relay's hits joining don't move it above a name someone is
   // about to press Enter on.
-  if (deviceShown.length > 0 && messageStrengthFor?.key !== searchKey)
-    setMessageStrengthFor({ key: searchKey, strength: liveMessageStrength });
+  const nextMessageStrength =
+    deviceShown.length > 0 && messageStrengthRef.current?.key !== searchKey
+      ? { key: searchKey, strength: liveMessageStrength }
+      : messageStrengthRef.current;
+  useLayoutEffect(() => {
+    messageStrengthRef.current = nextMessageStrength;
+  });
   const messageStrength =
-    messageStrengthFor?.key === searchKey
-      ? messageStrengthFor.strength
+    nextMessageStrength?.key === searchKey
+      ? nextMessageStrength.strength
       : liveMessageStrength;
   const messageCount = search.hasMore ? `${hits}+` : undefined;
   const messageLead = namedGroups.findIndex(

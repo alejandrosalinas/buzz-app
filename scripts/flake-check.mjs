@@ -196,7 +196,11 @@ export const repeatableLines = (specs) =>
     .map((spec) => spec.line);
 
 const run = (command, args) => {
-  const result = spawnSync(command, args, { cwd: root, encoding: "utf8" });
+  const result = spawnSync(command, args, {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
   if (result.error) throw result.error;
   return result;
 };

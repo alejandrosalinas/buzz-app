@@ -6,7 +6,7 @@ import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Switch } from "../shared/design-system/ui/Switch";
 import { gitScope } from "../plugins/git-scope";
-import { offeredManaged } from "../plugins/managed";
+import { installOnly, offeredManaged } from "../plugins/managed";
 import type { PluginManager } from "../plugins/manager";
 import type {
   Catalog,
@@ -73,16 +73,34 @@ export function ManagedPlugins({
     void plugins.refreshManaged();
   }, [unavailable, busy, plugins]);
   if (!plugins.imports || !managed) return null;
+  const source = managed.status === "ready" ? managed.source : "";
+  const reviewingEntry =
+    managed.status === "ready"
+      ? managed.plugins.find((item) => item.id === reviewingId)
+      : undefined;
+  const installOnlyReview =
+    reviewingEntry && installOnly(source, reviewingEntry);
+  const installedReason = (current: Catalog) =>
+    current.plugins.some((plugin) => plugin.manifest.id === reviewingId)
+      ? "This plugin is already installed. Use its own update controls."
+      : undefined;
   // Rendered outside the group: installing the last pending row empties the group.
   const review = reviewingId ? (
     <ManagedPluginReview
       plugins={plugins}
       catalog={catalog}
       busy={busy}
-      source={managed.status === "ready" ? managed.source : ""}
-      entry={
-        managed.status === "ready"
-          ? managed.plugins.find((item) => item.id === reviewingId)
+      source={source}
+      entry={reviewingEntry}
+      refusal={installOnlyReview ? installedReason(catalog) : undefined}
+      recheck={
+        installOnlyReview
+          ? () => {
+              const { configuration } = plugins.snapshot();
+              return configuration.status === "ready"
+                ? installedReason(configuration.catalog)
+                : "The plugin list is unavailable. Try again once it has loaded.";
+            }
           : undefined
       }
       authorizeGit={authorizeGit}
@@ -92,7 +110,9 @@ export function ManagedPlugins({
     />
   ) : null;
   const rows =
-    managed.status === "ready" ? managed.plugins.filter(offeredManaged) : [];
+    managed.status === "ready"
+      ? managed.plugins.filter((entry) => offeredManaged(entry, managed.source))
+      : [];
   const section =
     managed.status === "loading" ? (
       <section

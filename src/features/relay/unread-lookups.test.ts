@@ -242,8 +242,8 @@ it("Inbox-only demand resolves direct conversation participation without countin
         unreadCount: 1,
         target: { kind: "message", channelId: "c0", messageId: sibling.id },
       });
+      expect(published).toContainEqual([sibling.id]);
     });
-    expect(published).toContainEqual([sibling.id]);
     expect(lookups()).toBeGreaterThan(0);
     expect(
       reader.read.mock.calls.some(([[filter]]) =>
@@ -274,6 +274,20 @@ it("Inbox-only demand resolves direct conversation participation without countin
       channelId: "c0",
       rootId: parent.id,
     });
+    // Background lookups update the Inbox in one window: these 51 parents
+    // take two lookup batches but notify the Inbox once.
+    const more = Array.from({ length: 51 }, (_, i) =>
+      event(peer, 9, 100 + i, []),
+    );
+    store.push(...more, ...more.map((item, i) => reply(viewer, 200 + i, item)));
+    const before = published.length;
+    owner.accept(more.map((item, i) => reply(peer, 300 + i, item)));
+    await vi.waitFor(() => {
+      expect(owner.capability.inbox().items).toHaveLength(52);
+      expect(published.length).toBeGreaterThan(before);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(published.length - before).toBe(1);
   } finally {
     stop();
   }

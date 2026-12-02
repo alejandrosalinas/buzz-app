@@ -26,12 +26,12 @@ such as the macOS Keychain. On first launch, pick one:
   it up to the account.
 - **Sign in** opens the key your account holds. On a new computer that works
   only if the key was backed up.
-- **Other options** starts with a community's address or invite link. A
+- **Join with an invite link** starts with a community's address or invite link. A
   community Buzz hosts takes you to sign-in. Any other community also lets you
   skip the account with **Use an existing key**: paste a private key
   (`nsec1…`), for example from **Identity details** in Buzz 0.X.
 
-Coming from Buzz 0.X on this computer? **Other options** offers to bring its
+Coming from Buzz 0.X on this computer? **Join with an invite link** offers to bring its
 identity over in one click. **Create account** and **Sign in** bring it over
 only when the account has no key yet; an account that already has one keeps
 its own. macOS may ask you to allow Keychain access.

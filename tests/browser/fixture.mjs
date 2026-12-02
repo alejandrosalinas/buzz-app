@@ -16,6 +16,7 @@ import { platform, arch } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { relayBrokerPlugin } from "../../browser-host/relay-broker.mjs";
+import { verifySignatureClaims } from "../../browser-host/verify-signatures.mjs";
 import { policyRelay } from "./policy-relay.mjs";
 import { buildApp } from "./build.mjs";
 import { fixtureBody } from "./fixture-body.mjs";
@@ -137,6 +138,7 @@ export const test = base.extend({
   // An FI build with no native host: the Builderlab plugin applies, signed out.
   federatedIdentity: [false, { option: true, scope: "worker" }],
   pluginFixtures: [false, { option: true, scope: "worker" }],
+  installOnlyRecommendations: [[], { option: true, scope: "worker" }],
   localAgentActivity: [false, { option: true, scope: "worker" }],
   pairingFixture: [false, { option: true, scope: "worker" }],
   // A build whose startup throws where `window.__buzzFixtureStartupFailure`
@@ -482,6 +484,25 @@ export const test = base.extend({
           );
         }
       }
+    }
+    // A saved sidebar writes its own sort; otherwise a requested one is saved.
+    if (!savedSidebar && Object.keys(initialSidebarSort).length) {
+      const key = nip44.v2.utils.getConversationKey(userKey, viewer);
+      for (const community of ["primary", "secondary"])
+        readEvents
+          .get(community)
+          .set(
+            "channel-sort",
+            sign(
+              30078,
+              [["d", "channel-sort"]],
+              nip44.v2.encrypt(
+                JSON.stringify({ version: 1, groups: initialSidebarSort }),
+                key,
+              ),
+              userKey,
+            ),
+          );
     }
     if (ownSoloChannels.length) {
       if (!productionBroker)
@@ -2413,6 +2434,14 @@ export const test = base.extend({
         const { body } = parsed;
         if (route === "identity") return send(response, { viewer });
         if (route === "register") return send(response, {});
+        if (route === "verify-signatures" && request.method === "POST")
+          return Array.isArray(body?.claims)
+            ? send(response, await verifySignatureClaims(body.claims))
+            : send(
+                response,
+                { error: "Invalid signature verification request" },
+                400,
+              );
         if (!["primary", "secondary"].includes(community))
           throw new Error(`Unexpected community: ${request.url}`);
         if (route === "gif-info" && request.method === "GET")
@@ -2857,6 +2886,8 @@ export const test = base.extend({
       await use({
         mediaFiles,
         sign: (template) => finalizeEvent(template, userKey),
+        // A peer's event, e.g. a message that mentions or DMs the viewer.
+        signPeer: (template) => finalizeEvent(template, peerKey),
         channelMetadata: (id, tags) => sign(39000, [["d", id], ...tags]),
         // Model an owner changing visibility; production discovery consumes the
         // signed metadata through normal reads/live traffic.
@@ -2874,6 +2905,9 @@ export const test = base.extend({
         },
         signRelay: (template) => finalizeEvent(template, relayKey),
         ownerAgent,
+        // Signs as the viewer's own agent, when the fixture has one.
+        signOwnerAgent: (template) =>
+          ownerAgentKey ? finalizeEvent(template, ownerAgentKey) : undefined,
         setArchivedIdentities(keys) {
           identityArchives = sign(
             13535,

@@ -41,6 +41,7 @@ export async function buildApp(
     pairingFixture,
     startupFailureFixture,
     diagnostics,
+    installOnlyRecommendations,
   },
   use,
 ) {
@@ -105,6 +106,8 @@ export async function buildApp(
           : []),
       ],
       define: {
+        "import.meta.env.VITE_BUZZ_INSTALL_ONLY_RECOMMENDATIONS":
+          JSON.stringify(JSON.stringify(installOnlyRecommendations)),
         ...(builderlabLogin
           ? {
               "import.meta.env.VITE_BUZZ_BUILDERLAB_URL":
@@ -129,6 +132,8 @@ export async function buildApp(
           : {}),
       },
       build: { outDir: join(directory, "dist"), emptyOutDir: true },
+      // As in vite.config.ts, for the diff highlighting worker.
+      worker: { format: "es" },
     };
     // Fixture histories are signed in 2023, so the 30-day read floor would read
     // every one of them. Journeys assert unread behavior, not retention; the

@@ -16,7 +16,12 @@ import {
 import type { LiveCallbacks } from "./live";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { HeadPersistence, SavedHead } from "./persistence";
-import { diffPreview, rowProfileIds, viewerMember } from "./membership";
+import {
+  diffPreview,
+  rowProfileIds,
+  rowsProfileKey,
+  viewerMember,
+} from "./membership";
 
 const relay = keypair(),
   viewer = keypair(),
@@ -849,4 +854,23 @@ it("uses viewer membership without a peer roster and rejects stale or foreign vi
       viewer.pubkey,
     ),
   ).toBe(false);
+});
+
+it("keys the loaded rows by their profile demand, again after a row is replaced or trimmed", () => {
+  const [first, second] = foldMessages("a", relay.pubkey, [
+    message(viewer, "a", "hi", 10),
+    message(brain, "a", "yo", 11),
+  ]);
+  assert.exists(first);
+  assert.exists(second);
+  const key = (rows: Parameters<typeof rowsProfileKey>[0]) =>
+    [...new Set(rows.flatMap(rowProfileIds))].sort().join(":");
+  expect(rowsProfileKey([first, second])).toBe(key([first, second]));
+  expect(rowsProfileKey([first, second])).toBe(key([first, second]));
+  expect(rowsProfileKey([second])).toBe(brain.pubkey);
+  const replaced = { ...first, participants: [pinky.pubkey] };
+  expect(rowsProfileKey([replaced, second])).toBe(key([replaced, second]));
+  expect(rowsProfileKey([replaced, second])).not.toBe(
+    rowsProfileKey([first, second]),
+  );
 });

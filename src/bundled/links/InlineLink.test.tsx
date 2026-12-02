@@ -18,6 +18,9 @@ function textOf(markup: string) {
   return container.textContent;
 }
 
+const docHref =
+  "buzz://plugin?id=com.squareup.docs&page=docs&route.view=doc&route.community=https%3A%2F%2Fexample.com&route.channel=11111111-1111-4111-8111-111111111111&route.id=22222222-2222-4222-8222-222222222222";
+
 it("claims recognised services and Buzz entities by default and unknown websites as a catch-all", () => {
   let renderer: LinkRenderer | undefined;
   apply({
@@ -59,6 +62,13 @@ it.each([
     "Plugin",
     "layout-grid",
   ],
+  [docHref, "doc", "Docs", "note"],
+  [
+    "buzz://plugin?id=com.example.catalog&page=detail",
+    "buzz",
+    "Buzz",
+    "message-circle",
+  ],
 ])(
   "renders semantic Buzz labels and icons for %s",
   (href, kind, label, icon) => {
@@ -70,14 +80,19 @@ it.each([
   },
 );
 
-it("keeps an install link's authored label beside the plugin icon", () => {
-  const href =
-    "buzz://plugin-install?repository=example-org%2Fexample-plugin&ref=main";
+it.each([
+  [
+    "buzz://plugin-install?repository=example-org%2Fexample-plugin&ref=main",
+    "Click to install",
+    "layout-grid",
+  ],
+  [docHref, "Meeting notes", "note"],
+])("keeps the authored label beside the icon for %s", (href, label, icon) => {
   const markup = renderToStaticMarkup(
-    <InlineLink href={href}>Click to install</InlineLink>,
+    <InlineLink href={href}>{label}</InlineLink>,
   );
-  expect(markup).toContain("tabler-icon-layout-grid");
-  expect(textOf(markup)).toBe("Click to install");
+  expect(markup).toContain(`tabler-icon-${icon}`);
+  expect(textOf(markup)).toBe(label);
 });
 
 it("renders private channel links with the design-system lock icon", () => {

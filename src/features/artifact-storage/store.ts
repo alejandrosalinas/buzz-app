@@ -7,6 +7,7 @@ import type {
   ArtifactEntry,
   ArtifactImport,
   ArtifactIndex,
+  ArtifactMatchingPageQuery,
   ArtifactPage,
   ArtifactPageQuery,
   HostArtifactCollection,
@@ -23,10 +24,22 @@ type Row = {
   id: string;
 };
 type StoredPreference = { value: JsonValue };
+type PageRow = { id: string; order: string };
+type IndexKey = [
+  scope: string,
+  collection: string,
+  index: string,
+  value: string,
+  order: string,
+  id: string,
+];
+const INDEX_BATCH_SIZE = 256;
 
 // Bound both transaction hints and queued delivery, including unusually long IDs.
 const MAX_CHANGE_IDS = 512;
 const MAX_CHANGE_CHARACTERS = 16_384;
+// Bound one read transaction like a page.
+const MAX_LOOKUP_IDS = 1000;
 function changeBuffer() {
   let ids = new Set<string>();
   let characters = 0;
@@ -566,6 +579,104 @@ export function createArtifactStore(viewer: string, relay: string) {
         items[at++]?.();
       };
     }
+    function hydratePage(
+      tx: IDBTransaction,
+      then: Then,
+      rows: PageRow[],
+      limit: number,
+      done: (page: ArtifactPage) => void,
+    ) {
+      const hasMore = rows.length > limit;
+      if (hasMore) rows.pop();
+      const last = rows.at(-1);
+      if (!last) {
+        done({ entries: [] });
+        return;
+      }
+      const { id, order } = last;
+      const entries: ArtifactEntry[] = [];
+      const records = tx.objectStore("records");
+      const preferences = tx.objectStore("preferences");
+      // Requests in one transaction return in queue order. Each preference
+      // callback can also read the preceding record result.
+      for (const row of rows) {
+        const entryKey = key(row.id);
+        const record: IDBRequest<Row | undefined> = records.get(entryKey);
+        then(
+          preferences.get(entryKey),
+          (pref: StoredPreference | undefined) => {
+            const saved = record.result;
+            if (!saved) throw new Error("Artifact index has no record");
+            entries.push({
+              record: saved.record,
+              ...(pref ? { preference: pref.value } : {}),
+            });
+            if (entries.length === rows.length)
+              done({ entries, ...(hasMore ? { next: { id, order } } : {}) });
+          },
+        );
+      }
+    }
+    function readPage(
+      query: ArtifactPageQuery,
+      membership?: ArtifactMatchingPageQuery["membership"],
+    ) {
+      const limit = query.limit ?? 100;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+        return Promise.reject(
+          new Error("Artifact page limit must be 1 to 1000"),
+        );
+      return run<ArtifactPage>("readonly", STORES, (tx, then, done) => {
+        const pagePrefix = [...prefix, query.index, query.value];
+        const pageRange = (after?: PageRow) =>
+          IDBKeyRange.bound(
+            after ? [...pagePrefix, after.order, after.id] : pagePrefix,
+            [...pagePrefix, []],
+            !!after,
+          );
+        const entries = tx.objectStore("entries");
+        const firstRange = pageRange(query.after);
+        const hydrate = (rows: PageRow[]) =>
+          hydratePage(tx, then, rows, limit, done);
+        if (!membership) {
+          then(entries.getAll(firstRange, limit + 1), hydrate);
+          return;
+        }
+        then(
+          entries.getAllKeys(
+            range([...prefix, membership.index, membership.value]),
+          ),
+          (keys) => {
+            if (!keys.length) {
+              hydrate([]);
+              return;
+            }
+            const memberIds = new Set(
+              (keys as IndexKey[]).map((key) => key[5]),
+            );
+            const matches: PageRow[] = [];
+            // Fetch ordered index rows in batches. Stop at the first extra
+            // match so only the requested page needs records and preferences.
+            const scan = (bounds: IDBKeyRange, size: number) => {
+              then(entries.getAll(bounds, size), (rows: PageRow[]) => {
+                for (const row of rows) {
+                  if (!memberIds.has(row.id)) continue;
+                  matches.push(row);
+                  if (matches.length > limit) {
+                    hydrate(matches);
+                    return;
+                  }
+                }
+                if (rows.length < size) hydrate(matches);
+                else scan(pageRange(rows.at(-1)), INDEX_BATCH_SIZE);
+              });
+            };
+            // Leave room for nonmembers in the first batch.
+            scan(firstRange, Math.min((limit + 1) * 2, INDEX_BATCH_SIZE));
+          },
+        );
+      });
+    }
     const handle: HostArtifactCollection = {
       scope: Object.freeze({ viewer, relay, partition: scope }),
       get: (id) =>
@@ -574,38 +685,41 @@ export function createArtifactStore(viewer: string, relay: string) {
           ["metadata", "records", "preferences"],
           (tx, then, done) => readEntry(tx, then, id, done),
         ),
-      page(query: ArtifactPageQuery) {
-        const limit = query.limit ?? 100;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+      getMany(ids) {
+        if (!Array.isArray(ids) || ids.length > MAX_LOOKUP_IDS)
           return Promise.reject(
-            new Error("Artifact page limit must be 1 to 1000"),
+            new Error(`Artifact lookup takes at most ${MAX_LOOKUP_IDS} IDs`),
           );
-        return run<ArtifactPage>("readonly", STORES, (tx, then, done) => {
-          const pagePrefix = [...prefix, query.index, query.value];
-          const lower = query.after
-            ? [...pagePrefix, query.after.order, query.after.id]
-            : pagePrefix;
-          const request = tx
-            .objectStore("entries")
-            .openCursor(
-              IDBKeyRange.bound(lower, [...pagePrefix, []], !!query.after),
-            );
-          const entries: ArtifactEntry[] = [];
-          let last: { order: string; id: string } | undefined;
-          then(request, function visit(cursor) {
-            if (!cursor || entries.length === limit) {
-              done({ entries, ...(cursor && last ? { next: last } : {}) });
-              return;
-            }
-            const { id, order } = cursor.value;
-            readEntry(tx, then, id, (entry) => {
-              if (!entry) throw new Error("Artifact index has no record");
-              entries.push(entry);
-              last = { id, order };
-              cursor.continue();
-            });
-          });
-        });
+        // The read starts after the collection is ready; keep the caller's IDs.
+        const lookup = [...ids];
+        return run<(ArtifactEntry | undefined)[]>(
+          "readonly",
+          ["metadata", "records", "preferences"],
+          (tx, then, done) => {
+            const entries: (ArtifactEntry | undefined)[] = [];
+            let remaining = lookup.length;
+            if (!remaining) done(entries);
+            for (const [index, id] of lookup.entries())
+              readEntry(tx, then, id, (entry) => {
+                entries[index] = entry;
+                if (--remaining === 0) done(entries);
+              });
+          },
+        );
+      },
+      page(query: ArtifactPageQuery) {
+        return readPage(query);
+      },
+      pageMatching(query) {
+        const membership = query.membership;
+        if (
+          typeof membership?.index !== "string" ||
+          typeof membership.value !== "string"
+        )
+          return Promise.reject(
+            new Error("Artifact membership index and value are required"),
+          );
+        return readPage(query, membership);
       },
       subscribe(listener) {
         if (disposed) throw new Error("Artifact collection closed");

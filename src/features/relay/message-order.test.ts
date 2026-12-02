@@ -294,3 +294,11 @@ it("gives each relay session its own send clock for the same channel id", async 
   // Community B's channel "c" is unrelated evidence; A's burst must not lead it.
   expect(msOf(b, b.messages.send("c", "hello", []))).toBe("0");
 });
+
+it("reads a changed event's send time again", () => {
+  const event = tagged("x", 100, "250");
+  expect(eventMs(event)).toBe(100_250);
+  expect(eventMs({ created_at: 200, tags: event.tags })).toBe(200_250);
+  expect(eventMs({ created_at: 200, tags: [["ms", "400"]] })).toBe(200_400);
+  expect(eventMs(event)).toBe(100_250);
+});

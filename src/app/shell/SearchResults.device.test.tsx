@@ -241,35 +241,21 @@ it("adds the relay's hits once, reranked, or as they came when the rerank runs l
       }),
   } as unknown as Decisions;
   const { viewer, wire, known, props, dispose } = await deviceSearch();
-  const relayHits = (query: string) =>
+  const relayHits = (query: string, tag = query, at = 1700000200) =>
     act(async () => {
       await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS);
       await wire
         .next()
         .respond([
-          message(viewer, "crew", `${query} note`, 1700000200),
-          message(viewer, "crew", `${query} runbook`, 1700000100),
+          message(viewer, "crew", `${tag} note`, at),
+          message(viewer, "crew", `${tag} runbook`, at - 100),
           known,
         ]);
     });
   const device = [expect.stringContaining("deploy rollback notes")];
   try {
+    // A rerank past the wait lets relay hits in as they came, and is dropped.
     const view = render(
-      <SearchResults {...props} decisions={decisions} query="rollback" />,
-    );
-    await relayHits("rollback");
-    // The relay's hits wait for the rerank, then join in its order.
-    expect(rows()).toEqual(device);
-    await act(async () => vi.advanceTimersByTimeAsync(500));
-    await act(async () => answers.shift()?.());
-    expect(rows()).toEqual([
-      expect.stringContaining("rollback runbook"),
-      ...device,
-      expect.stringContaining("rollback note"),
-    ]);
-
-    // A rerank past the wait lets them in as they came, and is dropped.
-    view.rerender(
       <SearchResults {...props} decisions={decisions} query="rollbacks" />,
     );
     await relayHits("rollbacks");
@@ -283,6 +269,40 @@ it("adds the relay's hits once, reranked, or as they came when the rerank runs l
     expect(rows()).toEqual(asCame);
     await act(async () => answers.shift()?.());
     expect(rows()).toEqual(asCame);
+
+    // The relay's hits wait for the rerank, then join in its order.
+    view.rerender(
+      <SearchResults {...props} decisions={decisions} query="deploy" />,
+    );
+    await relayHits("deploy", "deploy rollback");
+    expect(rows()).toEqual(device);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await act(async () => answers.shift()?.());
+    expect(rows()).toEqual([
+      expect.stringContaining("deploy rollback runbook"),
+      ...device,
+      expect.stringContaining("deploy rollback note"),
+    ]);
+
+    // Returning to the timed-out query after another query reranked must not
+    // leave the first query held: new relay hits wait for and apply a rerank.
+    view.rerender(
+      <SearchResults {...props} decisions={decisions} query="rollbacks" />,
+    );
+    await relayHits("rollbacks", "rollbacks revisit", 1700000250);
+    expect(rows()).not.toContainEqual(
+      expect.stringContaining("rollbacks revisit"),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(answers).toHaveLength(1);
+    await act(async () => answers.shift()?.());
+    expect(rows().slice(0, 2)).toEqual([
+      expect.stringContaining("rollbacks runbook"),
+      expect.stringContaining("rollbacks revisit runbook"),
+    ]);
+    expect(rows().at(-1)).toEqual(
+      expect.stringContaining("rollbacks revisit note"),
+    );
   } finally {
     dispose();
   }

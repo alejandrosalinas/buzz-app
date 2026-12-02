@@ -434,16 +434,17 @@ test("focuses the start of the document without changing its scroll position", a
   await expect(contents).toHaveJSProperty("scrollTop", 64);
 });
 
-test("opens a doc beside the conversation and preserves host history and live edits", async ({
+test("opens a previously shared Doc beside the conversation and preserves history and live edits", async ({
   page,
 }) => {
   const errors = watchPageErrors(page);
-  await page.goto("/tests/fixtures/bundled-docs.html");
+  await page.goto("/tests/fixtures/bundled-docs.html?old-link");
   await page.getByRole("button", { name: "Conversation", exact: true }).click();
   const reference = page.getByRole("link", {
     name: "Connected docs plan",
     exact: true,
   });
+  await expect(reference).toHaveAttribute("href", /id=com\.squareup\.docs&/);
   await reference.focus();
   await reference.press("Enter");
   const article = page.getByRole("article", {
@@ -492,4 +493,79 @@ test("opens a doc beside the conversation and preserves host history and live ed
     docs.getByRole("article", { name: "Connected docs plan" }),
   ).toBeVisible();
   expect(errors.unexplained()).toEqual([]);
+});
+
+test.describe("Inline docs", () => {
+  test.use({ threadPlacement: "inline" });
+
+  test("the inline header keeps the Docs label visible while the editable title scrolls", async ({
+    page,
+  }) => {
+    await page.goto("/tests/fixtures/bundled-docs.html");
+    await page.evaluate(() => {
+      const fixture = window.docsFixture;
+      return fixture.agentEdit(
+        fixture.plan,
+        `# Project notes\n\n${"Notes from the shared plan.\n\n".repeat(40)}`,
+      );
+    });
+    await page
+      .getByRole("button", { name: "Conversation", exact: true })
+      .click();
+    const reference = page.getByRole("link", {
+      name: "Connected docs plan",
+      exact: true,
+    });
+    await reference.press("Enter");
+    const sheet = page.getByRole("dialog", {
+      name: "Docs",
+      exact: true,
+    });
+    const header = sheet.locator("header");
+    const headerTitle = header.getByRole("heading", {
+      name: "Docs",
+      exact: true,
+    });
+    const title = sheet.getByRole("textbox", { name: "Title", exact: true });
+    await expect(headerTitle).toBeInViewport();
+    const contents = sheet.getByRole("region", { name: "Doc contents" });
+    await expect(
+      contents.getByRole("heading", { name: "Project notes" }),
+    ).toBeVisible();
+    await contents.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(title).not.toBeInViewport();
+    await expect(headerTitle).toBeInViewport();
+    await contents.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    const share = contents.getByRole("button", {
+      name: "Share doc",
+      exact: true,
+    });
+    await expect(share).toBeInViewport();
+    await expect(
+      sheet.getByRole("button", { name: "Share doc", exact: true }),
+    ).toHaveCount(1);
+    await share.click();
+    const sharing = page.getByRole("dialog", { name: "Share access" });
+    await expect(sharing).toBeVisible();
+    await sharing.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(sharing).toBeHidden();
+    await expect(title).toHaveValue("Connected docs plan");
+    await title.fill("Revised docs plan");
+    const article = sheet.getByRole("article", {
+      name: "Revised docs plan",
+    });
+    await expect(article.getByRole("status")).toHaveText(/^Saved /);
+    await expect(headerTitle).toBeInViewport();
+    await sheet
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect(sheet).toHaveCount(0);
+    await expect(
+      page.getByRole("tab", { name: "Revised docs plan", exact: true }),
+    ).toBeVisible();
+  });
 });

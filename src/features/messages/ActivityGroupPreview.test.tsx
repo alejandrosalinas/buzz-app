@@ -26,6 +26,7 @@ import {
   useStableRowActivity,
 } from "./activity-presentation";
 import { MessageRow } from "./MessageRow";
+import { setClockPreference } from "../../shared/clock-preference";
 
 stubAvatarBrowserApis();
 afterEach(() => {
@@ -812,5 +813,62 @@ it("follows live work for collapsed request controls only once they are shown", 
     expect(subscribe).toHaveBeenCalled();
   } finally {
     owner.dispose();
+  }
+});
+
+it("shows an expanded row's time only when its minute changes, unless seconds show", () => {
+  const minute = 60 * 29_000_000;
+  const history = [10, 40, 7 * 60].map((offset, index) => ({
+    ...step,
+    id: `step-${index}`,
+    createdAt: minute + offset,
+    content: `Step ${index}`,
+  }));
+  const presentation = activityPresentation(
+    history,
+    undefined,
+    new Set(["agent"]),
+  );
+  const group = presentation.groups[0];
+  if (!group) throw new Error("Missing activity group");
+  const view = render(
+    <ActivityGroupPreview
+      group={group}
+      profiles={new Map()}
+      media={() => undefined}
+      renderHistory={(row) => {
+        const activity = presentation.byRow.get(row.id);
+        if (!activity) throw new Error("Missing history presentation");
+        return (
+          <MessageRow
+            row={row}
+            recordedActivity={{ ...activity, container: "history" }}
+            profile={undefined}
+            media={() => undefined}
+            onOpenLink={() => false}
+            day={false}
+            retry={undefined}
+          />
+        );
+      }}
+      expanded
+      onToggle={() => {}}
+    />,
+  );
+  const shown = () =>
+    Array.from(view.container.querySelectorAll("time [aria-hidden]"));
+  try {
+    // Every row keeps its time for screen readers.
+    expect(view.container.querySelectorAll("time")).toHaveLength(3);
+    expect(shown()).toHaveLength(2);
+    // Opening the repeated row shows its time.
+    fireEvent.click(screen.getByRole("button", { name: /Step 1/ }));
+    expect(shown()).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: /Step 1/ }));
+    expect(shown()).toHaveLength(2);
+    act(() => setClockPreference({ seconds: true }));
+    expect(shown()).toHaveLength(3);
+  } finally {
+    act(() => setClockPreference({ seconds: false }));
   }
 });

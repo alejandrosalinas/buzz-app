@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
 import { SettingsCardsService } from "../settings/service";
+import { PanelsService } from "../panels/service";
 import { ChannelMembersDialog } from "../../bundled/channels/ChannelMembersDialog";
 import { ChannelGeneralAccess } from "../../bundled/channels/ChannelGeneralAccess";
 import { DocumentEditor } from "../messages/DocumentEditor";
@@ -641,6 +642,36 @@ it("retires plugin chat menu contributions when their plugin is disabled", async
   await vi.waitFor(() =>
     expect(h.service.chatMenus.snapshot()).toHaveLength(0),
   );
+});
+
+it("lets link previews observe matched panels without exposing panel registration or opening", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  new PanelsService(root);
+  const service = new ConversationService(root);
+  cleanups.push(() => root.fiber.dispose());
+  expect(service.linkPanels).not.toHaveProperty("register");
+  expect(service.linkPanels).not.toHaveProperty("handleOpenRequests");
+  const url = "https://docs.example/guide";
+  const listener = vi.fn();
+  const stop = service.linkPanels?.subscribe(listener);
+  const fiber = root
+    .extend({ pluginOwner: { id: "docs", revision: "one" } })
+    .plugin((ctx) => {
+      ctx.panels.register({
+        id: "guide",
+        title: "Guide",
+        matches: (target) => target === url,
+        component: () => null,
+      });
+    });
+  await fiber.await();
+  expect(listener).toHaveBeenCalled();
+  expect(service.linkPanels?.resolve(url)?.key).toBe("docs/guide");
+  stop?.();
 });
 
 it("reports which plugin Settings cards a link preview setup card can open", async () => {

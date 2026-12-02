@@ -612,3 +612,38 @@ it("bounds plugin link targets to plain string params", () => {
   ])
     expect(() => parseOpenTarget(invalid)).toThrow();
 });
+
+it("restores routed bundled Docs visits alongside the external Docs page", () => {
+  const unqualified = {
+    version: 1,
+    kind: "page",
+    pluginId: "com.squareup.docs",
+    pageId: "docs",
+    scope: {
+      viewer: "a".repeat(64),
+      communityOrigin: "https://docs.example.test",
+    },
+  };
+  const bundled = {
+    ...unqualified,
+    route: {
+      version: 1,
+      params: {
+        view: "doc",
+        id: "11111111-1111-4111-8111-111111111111",
+        channel: "22222222-2222-4222-8222-222222222222",
+        dialog: "history",
+      },
+    },
+  };
+  const marketplace = {
+    ...unqualified,
+    route: { version: 1, params: { view: "b".repeat(64) } },
+  };
+  expect(parseOpenTarget(bundled)).toEqual({
+    ...bundled,
+    pluginId: "buzz.docs",
+  });
+  expect(parseOpenTarget(marketplace)).toEqual(marketplace);
+  expect(parseOpenTarget(unqualified)).toEqual(unqualified);
+});

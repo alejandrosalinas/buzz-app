@@ -491,7 +491,7 @@ it("keeps a failed message in Back history when only the outbox holds it", async
   await waitFor(() => expect(outbox.snapshot()[0]?.delivery).toBe("failed"));
   page.unmount();
   // The disposable draft view is gone; the durable outbox entry remains.
-  writeView(scope, "direct-message:new-draft", null);
+  writeView(scope, `direct-message:draft:${other.pubkey}`, null);
   const passThrough = vi.fn<PageNavigation["passThrough"]>(() => () => {});
   t.mount(owner, undefined, { passThrough } as unknown as PageNavigation);
   await waitFor(() =>
@@ -1425,13 +1425,20 @@ function attachable(t: ReturnType<typeof setup>) {
     );
   return {
     owner,
+    // The shown draft's files, kept under whom it is for.
     get files() {
-      return attachmentDraft(
-        owner.session,
-        `${scope}:direct-message:new-draft`,
-        channel,
-        true,
+      const people = readView<{ pubkey: string }[]>(
+        scope,
+        "direct-message:draft-for",
+        [],
       );
+      const key = people.length
+        ? `direct-message:draft:${people
+            .map((person) => person.pubkey)
+            .sort()
+            .join(".")}`
+        : "direct-message:new-draft";
+      return attachmentDraft(owner.session, `${scope}:${key}`, channel, true);
     },
     view,
     uploadForNewChat,
@@ -1468,6 +1475,46 @@ it.each(["", "See attached"])(
     expect(send()).toBeDisabled();
   },
 );
+
+it("keeps files alone as a waiting draft for whom they were", async () => {
+  const t = setup();
+  const f = attachable(t);
+  const waiting = (people: readonly { pubkey: string }[]) =>
+    `direct-message:draft:${people
+      .map((person) => person.pubkey)
+      .sort()
+      .join(".")}`;
+  const filesOf = (key: string) =>
+    attachmentDraft(f.owner.session, `${scope}:${key}`, channel, true);
+  const choose = async (name: string) => {
+    await t.user.click(screen.getByRole("combobox"));
+    await t.user.click(await screen.findByRole("option", { name }));
+  };
+  const photoChip = () =>
+    screen.queryByRole("button", { name: "Remove photo.png" });
+  await choose("Avery");
+  await f.attach();
+  await waitFor(() => expect(f.files.snapshot()[0]?.status).toBe("ready"));
+  // Files alone are already a draft with a record, so Drafts & sent lists it.
+  expect(readView(scope, waiting([other]), null)).not.toBeNull();
+  // Emptying To keeps the files Avery's; Zoe's own draft then shows while
+  // they wait for Avery.
+  await t.user.click(screen.getByRole("button", { name: "Remove Avery" }));
+  writeView(scope, waiting([another]), "To Zoe");
+  await choose("Zoe");
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("To Zoe"),
+  );
+  expect(photoChip()).not.toBeInTheDocument();
+  expect(readView(scope, waiting([other]), null)).not.toBeNull();
+  expect(filesOf(waiting([other])).snapshot()).toHaveLength(1);
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  // Sent, the page starts empty, and Avery's files return with Avery.
+  expect(photoChip()).not.toBeInTheDocument();
+  await choose("Avery");
+  await waitFor(() => expect(photoChip()).toBeVisible());
+});
 
 it("waits for uploads before opening a DM and reports failure only on the chip", async () => {
   const t = setup();

@@ -75,10 +75,10 @@ async function check(index: number) {
   return pending;
 }
 
-it("downloads a background update, offers restart, then installs and relaunches", async () => {
+it("downloads a background update, offers restart, then installs the newest release and relaunches", async () => {
   const updates = start();
   expect(state()).toBe("idle");
-  const { update, download, install } = handle();
+  const { update, download } = handle();
   (await check(0)).resolve(update);
   await vi.waitFor(() => expect(state()).toBe("downloading"));
   // The native download carries its own deadline; the check's does not apply.
@@ -88,12 +88,44 @@ it("downloads a background update, offers restart, then installs and relaunches"
   download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
 
+  // A newer release shipped while the ready one waited for a restart.
   const installing = updates.installAndRelaunch();
   expect(state()).toBe("installing");
   void updates.installAndRelaunch();
-  expect(update.install).toHaveBeenCalledOnce();
-  install.resolve();
+  const newer = handle("1.2.4");
+  (await check(1)).resolve(newer.update);
+  newer.download.resolve();
+  newer.install.resolve();
   await installing;
+  expect(update.close).toHaveBeenCalledOnce();
+  expect(update.install).not.toHaveBeenCalled();
+  expect(newer.update.install).toHaveBeenCalledOnce();
+  expect(platform.relaunch).toHaveBeenCalledOnce();
+});
+
+it("installs the ready download unless the refresh downloads a newer release", async () => {
+  const updates = start();
+  const { update, download, install } = handle();
+  (await check(0)).resolve(update);
+  download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  // A stale feed can still offer a release older than the ready download.
+  const older = handle("1.2.3-beta.4");
+  const newer = handle("1.2.4");
+  newer.download.reject(new Error("download interrupted"));
+  platform.check
+    .mockRejectedValueOnce(new Error("network down"))
+    .mockResolvedValueOnce(older.update)
+    .mockResolvedValueOnce(newer.update);
+  install.reject(new Error("signature mismatch"));
+  await updates.installAndRelaunch();
+  await updates.installAndRelaunch();
+  update.install.mockResolvedValueOnce(undefined);
+  await updates.installAndRelaunch();
+  expect(older.update.download).not.toHaveBeenCalled();
+  expect(older.update.close).toHaveBeenCalledOnce();
+  expect(newer.update.close).toHaveBeenCalledOnce();
+  expect(update.install).toHaveBeenCalledTimes(3);
   expect(platform.relaunch).toHaveBeenCalledOnce();
 });
 
@@ -106,6 +138,7 @@ it("reports a refused restart and stays running", async () => {
   (await check(0)).resolve(update);
   download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
+  platform.check.mockResolvedValueOnce(null);
   install.resolve();
   await updates.installAndRelaunch();
   expect(updates.snapshot()).toEqual({
@@ -197,31 +230,46 @@ it("repeats background checks on the interval unless an update is in progress", 
   expect(update.close).not.toHaveBeenCalled();
 });
 
-it("reports download and install failures, then retries with a fresh check", async () => {
-  const updates = start();
+it("reports download and install failures and retires a retry when the channel changes", async () => {
+  platform.channels = async () => channels;
+  const updater = createUpdates(platform, channelStorage().host);
+  updates = updater;
   const first = handle();
+  const closing = deferred();
+  first.update.close.mockImplementation(() => closing.promise);
   (await check(0)).resolve(first.update);
   await vi.waitFor(() => expect(state()).toBe("downloading"));
   first.download.reject(new Error("download interrupted"));
   await vi.waitFor(() =>
-    expect(updates.snapshot()).toEqual({
+    expect(updater.snapshot()).toEqual({
       state: "error",
       message: "download interrupted",
     }),
   );
 
-  const retry = updates.checkForUpdate();
-  expect(first.update.close).toHaveBeenCalledOnce();
   const second = handle("1.2.4");
-  (await check(1)).resolve(second.update);
-  await retry;
+  platform.check.mockResolvedValueOnce(second.update);
+  const retiredRetry = updater.checkForUpdate();
+  try {
+    expect(first.update.close).toHaveBeenCalledOnce();
+    updater.selectChannel("beta");
+  } finally {
+    closing.resolve();
+    await retiredRetry;
+  }
+  expect(state()).toBe("idle");
+  expect(platform.check).toHaveBeenCalledOnce();
+
+  await updater.checkForUpdate();
+  expect(platform.check).toHaveBeenLastCalledWith("beta");
   second.download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
 
-  const installing = updates.installAndRelaunch();
+  platform.check.mockResolvedValueOnce(null);
+  const installing = updater.installAndRelaunch();
   second.install.reject(new Error("signature mismatch"));
   await installing;
-  expect(updates.snapshot()).toEqual({
+  expect(updater.snapshot()).toEqual({
     state: "error",
     message: "signature mismatch",
   });
@@ -229,7 +277,7 @@ it("reports download and install failures, then retries with a fresh check", asy
 
   // A failed install keeps the handle; errors do not block the next background check.
   await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
-  expect(platform.check).toHaveBeenCalledTimes(3);
+  expect(platform.check).toHaveBeenCalledTimes(4);
   expect(second.update.close).toHaveBeenCalledOnce();
 });
 
@@ -243,4 +291,173 @@ it("stops background checks on dispose without closing an in-flight download", a
   expect(update.close).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
   expect(platform.check).toHaveBeenCalledOnce();
+});
+
+const channels = {
+  default: "stable",
+  channels: [
+    { id: "stable", label: "Stable" },
+    { id: "beta", label: "Beta" },
+  ],
+};
+
+function channelStorage(saved: string | null = null) {
+  const storage = {
+    getItem: vi.fn(() => saved),
+    setItem: vi.fn((_key: string, value: string) => {
+      saved = value;
+    }),
+  };
+  return { storage, host: { localStorage: storage } as unknown as Window };
+}
+
+it("saves the channel, discards a ready update, and restores the choice on restart", async () => {
+  const { host } = channelStorage();
+  platform.channels = async () => channels;
+  updates = createUpdates(platform, host);
+  const first = handle();
+  (await check(0)).resolve(first.update);
+  first.download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  expect(platform.check).toHaveBeenLastCalledWith("stable");
+
+  updates.selectChannel("beta");
+  expect(state()).toBe("idle");
+  expect(first.update.close).toHaveBeenCalledOnce();
+  await updates.installAndRelaunch();
+  expect(first.update.install).not.toHaveBeenCalled();
+  expect(platform.relaunch).not.toHaveBeenCalled();
+  expect(platform.check).toHaveBeenCalledOnce();
+
+  updates.dispose();
+  updates = createUpdates(platform, host);
+  const next = await check(1);
+  expect(platform.check).toHaveBeenLastCalledWith("beta");
+  next.resolve(null);
+  await vi.advanceTimersByTimeAsync(0);
+});
+
+it.each(["found", "failed"])(
+  "retires a %s check from the old channel and honors a new manual check",
+  async (result) => {
+    platform.channels = async () => channels;
+    updates = createUpdates(platform, channelStorage().host);
+    const old = await check(0);
+    updates.selectChannel("beta");
+    await updates.checkForUpdate();
+    const stale = handle();
+    if (result === "found") old.resolve(stale.update);
+    else old.reject(new Error("Old feed is offline"));
+    const current = await check(1);
+    expect(platform.check).toHaveBeenLastCalledWith("beta");
+    expect(stale.update.download).not.toHaveBeenCalled();
+    if (result === "found") expect(stale.update.close).toHaveBeenCalledOnce();
+    current.resolve(null);
+    await vi.waitFor(() => expect(state()).toBe("up-to-date"));
+  },
+);
+
+it("keeps the channel fixed while downloading or installing", async () => {
+  const { host, storage } = channelStorage();
+  platform.channels = async () => channels;
+  updates = createUpdates(platform, host);
+  const pending = handle();
+  try {
+    (await check(0)).resolve(pending.update);
+    await vi.waitFor(() => expect(state()).toBe("downloading"));
+    updates.selectChannel("beta");
+    expect(updates.channelSnapshot().selected).toBe("stable");
+    expect(storage.setItem).not.toHaveBeenCalled();
+    pending.download.resolve();
+    await vi.waitFor(() => expect(state()).toBe("ready"));
+    const install = updates.installAndRelaunch();
+    updates.selectChannel("beta");
+    expect(updates.channelSnapshot().selected).toBe("stable");
+    expect(storage.setItem).not.toHaveBeenCalled();
+    (await check(1)).resolve(null);
+    pending.install.resolve();
+    await install;
+  } finally {
+    pending.download.resolve();
+    pending.install.resolve();
+  }
+});
+
+it("keeps the active channel and ready update on a failed save, then retries", async () => {
+  const { host, storage } = channelStorage();
+  platform.channels = async () => channels;
+  updates = createUpdates(platform, host);
+  const ready = handle();
+  (await check(0)).resolve(ready.update);
+  ready.download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  storage.setItem.mockImplementationOnce(() => {
+    throw new Error("Disk full");
+  });
+  updates.selectChannel("beta");
+  expect(updates.channelSnapshot()).toMatchObject({
+    selected: "stable",
+    error: expect.any(String),
+  });
+  expect(state()).toBe("ready");
+  expect(ready.update.close).not.toHaveBeenCalled();
+  updates.selectChannel("beta");
+  expect(updates.channelSnapshot()).toMatchObject({
+    selected: "beta",
+    error: null,
+  });
+  expect(ready.update.close).toHaveBeenCalledOnce();
+});
+
+it.each(["removed", "unreadable"])(
+  "pauses checks for a %s saved channel until the user chooses one",
+  async (problem) => {
+    const { host, storage } = channelStorage("retired");
+    if (problem === "unreadable")
+      storage.getItem.mockImplementation(() => {
+        throw new Error("Storage unavailable");
+      });
+    platform.channels = async () => channels;
+    updates = createUpdates(platform, host);
+    await vi.waitFor(() =>
+      expect(updates?.channelSnapshot().error).toBeTruthy(),
+    );
+    expect(updates.channelSnapshot().selected).toBe("");
+    expect(platform.check).not.toHaveBeenCalled();
+    updates.selectChannel("beta");
+    const manual = updates.checkForUpdate();
+    (await check(0)).resolve(null);
+    await manual;
+    expect(platform.check).toHaveBeenLastCalledWith("beta");
+    expect(updates.channelSnapshot().error).toBeNull();
+  },
+);
+
+it("keeps fixed-feed builds independent of a saved channel", async () => {
+  const { host, storage } = channelStorage("beta");
+  platform.channels = async () => null;
+  updates = createUpdates(platform, host);
+  (await check(0)).resolve(null);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(platform.check).toHaveBeenLastCalledWith(undefined);
+  expect(storage.getItem).not.toHaveBeenCalled();
+  expect(updates.channelSnapshot().channels).toEqual([]);
+});
+
+it("does not let a late old-handle close failure replace the new channel's result", async () => {
+  platform.channels = async () => channels;
+  updates = createUpdates(platform, channelStorage().host);
+  const ready = handle();
+  const closing = deferred();
+  ready.update.close.mockImplementation(() => closing.promise);
+  (await check(0)).resolve(ready.update);
+  ready.download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  updates.selectChannel("beta");
+  const manual = updates.checkForUpdate();
+  (await check(1)).resolve(null);
+  await manual;
+  closing.reject(new Error("Resource already closed"));
+  await closing.promise.catch(() => {});
+  expect(state()).toBe("up-to-date");
 });

@@ -39,6 +39,8 @@ afterEach(() => {
     revision: null,
     state: "unknown",
   });
+  localStorage.removeItem("buzz-update-channel.v1");
+  vi.restoreAllMocks();
 });
 
 /** Reactions run in registration order, so the owner finishes its check first. */
@@ -57,6 +59,46 @@ function renderSettings(platform: Partial<UpdatePlatform>) {
   render(<UpdateSettings updates={updates} active />);
   return updates;
 }
+
+it("keeps the active channel visible after a failed save and lets the user retry", async () => {
+  const user = userEvent.setup();
+  const check = vi.fn(async () => null);
+  renderSettings({
+    check,
+    channels: async () => ({
+      default: "stable",
+      channels: [
+        { id: "stable", label: "Stable" },
+        { id: "beta", label: "Beta" },
+      ],
+    }),
+  });
+  await afterBackgroundCheck(check);
+  const picker = screen.getByRole("combobox", { name: "Update channel" });
+  expect(picker).toHaveTextContent("Stable");
+  const chooseBeta = async () => {
+    await user.click(picker);
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: "Stable" })).toHaveFocus(),
+    );
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: "Beta" })).toHaveFocus(),
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(picker).toHaveFocus());
+  };
+  vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new Error("Disk full");
+  });
+  await chooseBeta();
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(picker).toHaveTextContent("Stable");
+  await chooseBeta();
+  expect(picker).toHaveTextContent("Beta");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(check).toHaveBeenCalledOnce();
+});
 
 it("checks on request and checks again from the latest version", async () => {
   const check = vi.fn(async () => null);

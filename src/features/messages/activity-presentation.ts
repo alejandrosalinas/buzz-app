@@ -158,12 +158,28 @@ export function activityPresentation(
    * a signed claim may name a request loaded at another level. */
   loaded: readonly ChannelMessage[] = rows,
 ) {
-  const following = new Map(
-    rows.map((row, index) => [row.id, rows[index + 1]]),
-  );
-  const preceding = new Map(
-    rows.map((row, index) => [row.id, rows[index - 1]]),
-  );
+  if (
+    !rows.some(
+      (row) =>
+        row.audience === "agents" ||
+        row.agentEnvelope ||
+        agents?.has(row.authorId),
+    )
+  )
+    return {
+      groups: [] as ActivityPresentation[],
+      byRow: new Map<string, ActivityRowPresentation>(),
+      representedAgents: new Map<string, string[]>(),
+      repliedAgents: new Map<string, string[]>(),
+      replyRequests: new Map<string, string>(),
+      bubbleAnchors: new Set<string>(),
+    };
+  let positions: Map<string, number> | undefined;
+  const neighbor = (id: string, offset: -1 | 1) => {
+    positions ??= new Map(rows.map((row, index) => [row.id, index]));
+    const index = positions.get(id);
+    return index === undefined ? undefined : rows[index + offset];
+  };
   // Each agent row's exact request: its publishing run, else a signed claim
   // naming a loaded human request in the same conversation.
   const causes = publishedRequests(rows, snapshot);
@@ -254,7 +270,7 @@ export function activityPresentation(
   const byRow = new Map<string, ActivityRowPresentation>();
   for (const run of activityRuns(rows, requests)) {
     const end = run.at(-1);
-    const failure = end && following.get(end.id);
+    const failure = end && neighbor(end.id, 1);
     const history =
       failure?.notice === "execution-failure" &&
       !failure.edited &&
@@ -287,7 +303,7 @@ export function activityPresentation(
       latest,
       participants,
       requestId: requests.get(first.id) ?? first.threadRootId,
-      followingMessage: following.get(latest.id),
+      followingMessage: neighbor(latest.id, 1),
     };
     const { retired, working, outcomes } = activityStatus(
       group,
@@ -296,7 +312,7 @@ export function activityPresentation(
       requests,
       causes,
     );
-    const anchor = preceding.get(first.id);
+    const anchor = neighbor(first.id, -1);
     const standalone =
       !anchor ||
       !!anchor.membership ||
@@ -450,7 +466,9 @@ export function useStableRowActivity(rows?: readonly { id: string }[]) {
         agents.set(id, next);
         return next;
       },
-      keep(ids: ReadonlySet<string>) {
+      keep(rows: readonly { id: string }[]) {
+        if (!activities.size && !agents.size) return;
+        const ids = new Set(rows.map((row) => row.id));
         for (const values of [activities, agents])
           for (const id of values.keys())
             if (!ids.has(id.replace(/^replied:/, ""))) values.delete(id);
@@ -458,7 +476,7 @@ export function useStableRowActivity(rows?: readonly { id: string }[]) {
     };
   });
   useEffect(() => {
-    if (rows) stable.keep(new Set(rows.map((row) => row.id)));
+    if (rows) stable.keep(rows);
   }, [rows, stable]);
   return stable;
 }

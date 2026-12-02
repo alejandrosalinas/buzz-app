@@ -83,6 +83,7 @@ const samePlacement = (a: SoloNavigationSnapshot, b: SoloNavigationSnapshot) =>
 /** The connection owns source binding even while the sidebar is unmounted. */
 export class SoloNavigationService extends Service implements SoloNavigation {
   readonly version = 2 as const;
+  readonly independentWorkspaces = true as const;
   readonly workspaces;
   private readonly contributions;
   private readonly listeners = new Set<() => void>();
@@ -502,13 +503,56 @@ export class SoloNavigationService extends Service implements SoloNavigation {
       ? { source: region.source, binding }
       : undefined;
   }
-  async openCreatedWorkspace(workspaceId: string): Promise<boolean> {
-    const region = this.value.regions.find(
-      (item) => item.source && !item.hidden && item.reason !== "disabled",
+  private orderedVisibleRegions(): readonly SoloRegion[] {
+    const visible = this.value.regions.filter(
+      (item) => !item.hidden && item.reason !== "disabled",
     );
-    const source = region?.source;
-    if (!source?.composeWorkspaces || !source.openWorkspace) return false;
+    const scope = this.value.binding?.scope ?? this.session?.scope;
+    if (!scope) return visible;
+    const saved = readView<unknown>(scope, "channel-sidebar", null);
+    const order =
+      saved &&
+      typeof saved === "object" &&
+      "contributionOrder" in saved &&
+      Array.isArray(saved.contributionOrder)
+        ? saved.contributionOrder.filter(
+            (key): key is string => typeof key === "string",
+          )
+        : [];
+    if (!order.length) return visible;
+    const position = new Map(order.map((key, index) => [key, index]));
+    return visible
+      .map((region, index) => ({ region, index }))
+      .sort(
+        (a, b) =>
+          (position.get(`solo-region:${a.region.key}`) ??
+            Number.MAX_SAFE_INTEGER) -
+            (position.get(`solo-region:${b.region.key}`) ??
+              Number.MAX_SAFE_INTEGER) || a.index - b.index,
+      )
+      .map(({ region }) => region);
+  }
+  async openCreatedWorkspace(workspaceId: string): Promise<boolean> {
+    const visible = this.orderedVisibleRegions();
+    const primary = visible.find((item) => item.source);
+    const compositionOwner = primary?.source?.composeWorkspaces
+      ? primary
+      : undefined;
+    const candidates = visible.filter(
+      (item) =>
+        typeof item.source?.openWorkspace === "function" &&
+        (!item.source.composeWorkspaces || item === compositionOwner),
+    );
     const binding = this.value.binding;
+    const ready = binding ? candidates.find((item) => !item.reason) : undefined;
+    const region =
+      ready ??
+      (compositionOwner &&
+      typeof compositionOwner.source?.openWorkspace === "function"
+        ? compositionOwner
+        : undefined);
+    const source = region?.source;
+    if (!source?.openWorkspace) return false;
     if (!binding || region?.reason)
       throw new Error("Workspace selection is not ready. Try again.");
     await source.openWorkspace(binding, workspaceId);

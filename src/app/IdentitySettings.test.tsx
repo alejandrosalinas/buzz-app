@@ -696,6 +696,52 @@ it("while backup waits for consent, Back up key opens the backup prompt and save
   expect(screen.queryByRole("button", sync)).toBeNull();
 });
 
+it("a key waiting for its backup says Not backed up on the card, whose one link turns to Back up key", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(at(1, { status: "waiting", reason: "no_consent" }));
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByText(/Not backed up/)).toBeVisible();
+  expect(badge.queryByText("Backed up")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(badge.getByRole("button", { name: "Back up" }));
+  expect(await screen.findByRole("button", sync)).toBeVisible();
+  // A pass that backs it up retires the status for Backed up.
+  host.push(at(2, { status: "complete" }));
+  await waitFor(() => expect(badge.queryByText(/Not backed up/)).toBeNull());
+});
+
+// With no account signed in, a backup made from another device can't be
+// ruled out, so the card says only what this device knows.
+it("a key whose backup waits on a sign-in says Backup not confirmed, not Not backed up", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(at(1, { status: "waiting", reason: "no_session" }));
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByText(/Backup not confirmed/)).toBeVisible();
+  expect(badge.queryByText(/Not backed up/)).toBeNull();
+  expect(badge.getByRole("button", { name: "Save a copy" })).toBeVisible();
+});
+
+// Imported from a device that backed it up: no receipt here, but the
+// account's read holds this key's backup.
+it("a key with no receipt here that the account shows backed up says nothing about a missing backup", async () => {
+  const { fi, mount } = accountFixture(
+    at(1, { status: "waiting", reason: "no_consent" }),
+  );
+  fi.request.mockImplementation(async ({ path }) => accountResponse(path));
+  mount();
+  await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    await Promise.allSettled(
+      fi.request.mock.results.map((result) => result.value),
+    );
+  });
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.queryByText(/Not backed up/)).toBeNull();
+  expect(badge.queryByText(/Backup not confirmed/)).toBeNull();
+});
+
 it("closes the prompt when the consent wait settles without its answer", async () => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
   const host = renderBackup(at(1, { status: "waiting", reason: "no_consent" }));

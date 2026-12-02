@@ -74,6 +74,7 @@ import {
   type AttentionValue,
   sourceCompleted,
   sourceSignature,
+  nextOccurrence,
   timerSpent,
   timerState,
   type TimerState,
@@ -3164,10 +3165,11 @@ export class AgentRunners {
     );
   }
 
-  // Spec schedule rules: occurrence k is due at armed_at + k × interval, at most one
-  // runs when overdue, then the next is due interval after it ran. A timer with no
-  // saved state counts what was already due as used (see timerState). Checked as a
-  // run starts, so no timer has more than one occurrence waiting, and one removed,
+  // Spec schedule rules: occurrence k is due at armed_at + k × interval, or at
+  // the schedule's k-th local time. At most one runs when overdue, then the next
+  // is due an interval after it ran, or at the schedule's next local time. A
+  // timer with no saved state counts what was already due as used (see
+  // timerState). Checked as a run starts, so no timer has more than one occurrence waiting, and one removed,
   // disabled or expired meanwhile never runs. The longest-waiting timer runs first,
   // so one whose runs outlast its interval cannot hold back the others.
   private dueTimer(
@@ -3217,7 +3219,7 @@ export class AgentRunners {
     const ran = next && {
       ...next.state,
       used: next.state.used + 1,
-      nextDue: now + next.timer.interval_secs,
+      nextDue: nextOccurrence(next.timer, now),
     };
     if (next && ran)
       changed = {

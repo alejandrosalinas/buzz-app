@@ -180,7 +180,7 @@ const failure = (
 const SIGNED_OUT = "Your Builderlab sign-in is no longer valid.";
 
 const OTHER_KEY =
-  "Your Builderlab account is linked to a different key, so your new key can’t be linked.";
+  "Your Builderlab account now has a different Buzz identity, so this one can’t be connected to it. Sign in again to check, or contact support.";
 
 const KEY_CHANGED =
   "The key on this device changed before it could be linked, so your Builderlab account wasn’t changed.";
@@ -490,7 +490,8 @@ function kgooseAccount(
    * One POST; `read` turns the parsed reply (null when not linked) into the
    * answer. Any refusal of the answer is logged in development with the
    * route, status and kgoose's correlation ID — again never the body — then
-   * thrown with that ID as `correlationId`, off the failed page.
+   * thrown with that ID as `correlationId`, which the failed page shows apart
+   * from the copy.
    */
   const call = async <T>(
     step: string,

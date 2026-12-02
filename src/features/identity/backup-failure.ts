@@ -45,7 +45,7 @@ export const BACKUP_FAILURES = {
   },
   other_key_linked: {
     message:
-      "Your Builderlab account is linked to a different key, so this one can’t be backed up. This key may also be refused when you use this Builderlab account to sign in to a community.",
+      "Your Builderlab account already has a different Buzz identity, so this one can’t be backed up there, and communities may refuse it when you sign in with this account. You may have used this identity with a different email before. Try that one. If that doesn’t work, contact support.",
     retryable: false,
   },
   invalid_service: {

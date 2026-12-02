@@ -200,6 +200,27 @@ it("offers browser sign-in when no Builderlab session exists", async () => {
   expect(calls.map(([url]) => url)).not.toContain("/api/builderlab/list");
 });
 
+it("names the server it acts on and creates under its host", async () => {
+  render(
+    <HostedCommunities
+      api={brokerApi}
+      active={() => true}
+      server="app.staging.example"
+      hostSuffix="communities.staging.example"
+    />,
+  );
+  expect(
+    await screen.findByRole("region", { name: "Communities" }),
+  ).toHaveTextContent("app.staging.example");
+  const input = await openCreate();
+  expect(
+    screen.getByRole("dialog", { name: "Create community" }),
+  ).toHaveAccessibleDescription(
+    "Choose your community’s address on app.staging.example.",
+  );
+  expect(input).toHaveAccessibleDescription(".communities.staging.example");
+});
+
 it("connects the Buzz identity when the account has none", async () => {
   routes["/api/builderlab/identity"] = () => ({
     error: { code: "missing_mapping", setup_needed: true },
@@ -425,7 +446,7 @@ it("archives and transfers after confirmation, surfacing friendly errors", async
   });
   fireEvent.click(screen.getByRole("button", { name: "Transfer ownership" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "That person needs a connected Buzz identity before you can transfer ownership to them. Correlation ID: corr-1",
+    "That person needs a connected Buzz identity before you can transfer ownership to them. Reference code for support: corr-1",
   );
   const reads = calls.filter(([url]) => url === "/api/builderlab/list").length;
   fireEvent.focus(window);
@@ -434,7 +455,9 @@ it("archives and transfers after confirmation, surfacing friendly errors", async
   expect(calls.filter(([url]) => url === "/api/builderlab/list")).toHaveLength(
     reads,
   );
-  expect(screen.getByRole("alert")).toHaveTextContent("Correlation ID: corr-1");
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Reference code for support: corr-1",
+  );
   fireEvent.click(await communityAction("Transfer ownership"));
   fireEvent.change(screen.getByPlaceholderText("npub1…"), {
     target: { value: recipient },
@@ -622,6 +645,119 @@ it("pauses actions with a retry when this device's key cannot be read", async ()
   );
 });
 
+it("offers another email in place of Connect when another account holds this device's identity", async () => {
+  routes["/api/builderlab/identity"] = () => ({
+    error: { code: "missing_mapping", setup_needed: true },
+  });
+  routes["/api/builderlab/list"] = () => ({
+    error: { code: "missing_mapping", setup_needed: true },
+  });
+  routes["/api/builderlab/bind"] = () => ({
+    error: { code: "pubkey_already_bound" },
+    correlation_id: "corr-taken",
+  });
+  routes["/api/builderlab/sign-out"] = () => ({});
+  renderCard();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Connect Buzz identity" }),
+  );
+  const taken = await screen.findByRole("alert", {
+    name: "Identity linked to another account",
+  });
+  expect(taken).toHaveTextContent("can’t be linked to a@example.com");
+  expect(taken).toHaveTextContent("Nothing on this device has changed.");
+  expect(taken).toHaveTextContent("Reference code for support: corr-taken");
+  // Connecting again would get the same answer.
+  expect(
+    screen.queryByRole("button", { name: "Connect Buzz identity" }),
+  ).toBeNull();
+  const another = within(taken).getByRole("button", {
+    name: "Sign in with a different email",
+  });
+  await waitFor(() => expect(another).toHaveFocus());
+  // The email the identity was linked with holds it already.
+  routes["/api/builderlab/login"] = () => ({
+    auth: { email: "b@example.com", name: "Bea", expiresAt: "2030" },
+  });
+  routes["/api/builderlab/identity"] = () => ({
+    identity: { pubkey_hex: local },
+  });
+  routes["/api/builderlab/list"] = () => ({
+    communities: [],
+    quota_used: 0,
+    quota_limit: 5,
+    can_create: true,
+  });
+  fireEvent.click(another);
+  expect(await screen.findByText("Bea")).toBeInTheDocument();
+  expect(
+    await screen.findByRole("img", { name: "Buzz identity connected" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+  const urls = calls.map(([url]) => url);
+  expect(urls.indexOf("/api/builderlab/sign-out")).toBeLessThan(
+    urls.indexOf("/api/builderlab/login"),
+  );
+  expect(urls).not.toContain("/api/builderlab/unbind");
+});
+
+it("shows the account's identity, not a refusal, when Connect finds the account holds another", async () => {
+  let held = false;
+  routes["/api/builderlab/identity"] = () =>
+    held
+      ? { identity: { pubkey_hex: other } }
+      : { error: { code: "missing_mapping", setup_needed: true } };
+  routes["/api/builderlab/bind"] = () => {
+    held = true;
+    return { error: { code: "identity_already_bound" } };
+  };
+  renderCard();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Connect Buzz identity" }),
+  );
+  const region = await screen.findByRole("region", {
+    name: "Identity mismatch",
+  });
+  expect(region).toHaveTextContent(npubEncode(other));
+  expect(screen.queryByRole("alert")).toBeNull();
+  // The way out that keeps every key comes first; the permanent one is apart.
+  const buttons = within(region).getAllByRole("button");
+  expect(buttons[0]).toHaveAccessibleName("Sign in with a different email");
+  expect(
+    within(region).getByRole("button", {
+      name: "Switch to this device’s identity",
+    }),
+  ).toBeInTheDocument();
+});
+
+it("leaves a shared sign-in's account change to its owner", async () => {
+  routes["/api/builderlab/identity"] = () => ({
+    error: { code: "missing_mapping", setup_needed: true },
+  });
+  routes["/api/builderlab/bind"] = () => ({
+    error: { code: "pubkey_already_bound" },
+  });
+  const onSwitchAccount = vi.fn();
+  render(
+    <HostedCommunities
+      api={brokerApi}
+      active={() => true}
+      sharedSignIn
+      onSwitchAccount={onSwitchAccount}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Connect Buzz identity" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Sign in with a different email",
+    }),
+  );
+  expect(onSwitchAccount).toHaveBeenCalledOnce();
+  expect(calls.map(([url]) => url)).not.toContain("/api/builderlab/sign-out");
+});
+
 it("ignores an older load that finishes after a newer identity change", async () => {
   const stale = hold();
   let first = true;
@@ -725,7 +861,7 @@ it("shows an availability failure and retries the same name", async () => {
   expect(
     await screen.findByRole("alert", {}, { timeout: 2000 }),
   ).toHaveTextContent(
-    "Community provisioning is temporarily unavailable. Correlation ID: corr-2",
+    "Community provisioning is temporarily unavailable. Reference code for support: corr-2",
   );
   expect(screen.queryByText("Checking availability…")).not.toBeInTheDocument();
   expect(
@@ -2141,7 +2277,7 @@ it("explains a same-owner envelope saved for another origin without asking to sw
   renderCard();
   expect(
     await screen.findByText(
-      "This identity has a deletion request saved from a different app address on this device. It can't be checked here, so contact support before starting another deletion.",
+      "This identity has a deletion request saved for other.example on this device. It can't be checked here. Check its status there before starting another deletion.",
     ),
   ).toBeVisible();
   expect(
@@ -2183,7 +2319,7 @@ it("explains a same-owner other-origin slot occupied at final confirmation", asy
     within(dialog).getByRole("button", { name: "Start deletion" }),
   );
   expect(within(dialog).getByRole("alert")).toHaveTextContent(
-    "Deletion was not sent. This identity has a deletion request saved from a different app address on this device. Contact support before starting another deletion.",
+    "Deletion was not sent. This identity has a deletion request saved for other.example on this device. Check its status there before starting another deletion.",
   );
   expect(localStorage.getItem(DELETION_PENDING_KEY)).toBe(original);
   expect(deletionPosts()).toHaveLength(0);
@@ -2312,7 +2448,7 @@ it("terminates pending recovery on a bound aborted 202", async () => {
     screen.getByRole("button", { name: "Check deletion status" }),
   );
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    `Deletion of ${archived.normalized_host} stopped. This community is not being deleted. Correlation ID: corr-aborted`,
+    `Deletion of ${archived.normalized_host} stopped. This community is not being deleted. Reference code for support: corr-aborted`,
   );
   expect(localStorage.getItem(DELETION_PENDING_KEY)).toBeNull();
   expect(
@@ -2335,7 +2471,7 @@ it("keeps an unbound aborted result pending", async () => {
   expect(await screen.findByText("Deletion status is unknown")).toBeVisible();
   expect(localStorage.getItem(DELETION_PENDING_KEY)).not.toBeNull();
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Correlation ID: corr-unbound-abort",
+    "Reference code for support: corr-unbound-abort",
   );
 });
 

@@ -12,6 +12,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { localAgentsFixture } from "../../features/agents/local-testing";
+import { AgentsContext } from "../../features/agents/react";
+import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { MentionPicker } from "./MentionPicker";
 import { MentionCompletion } from "./MentionCompletion";
@@ -2360,15 +2362,37 @@ it("in a DM, names directory namesakes by owner and puts the viewer's verified a
     { snapshot: () => [provider], subscribe: () => () => {} },
   );
   const publish = vi.fn();
+  // The Agents page's inventory: its local source is unavailable at first.
+  let inventory = {
+    status: "unavailable",
+    agents: [] as { pubkey: string }[],
+    running: [],
+    teams: [],
+  };
+  const inventoryListeners = new Set<() => void>();
+  const page = {
+    snapshot: () => inventory,
+    subscribe: (listener: () => void) => {
+      inventoryListeners.add(listener);
+      return () => inventoryListeners.delete(listener);
+    },
+    joinable: () => [],
+  } as unknown as Agents;
+  const showInventory = (next: typeof inventory) => {
+    inventory = next;
+    for (const listener of inventoryListeners) listener();
+  };
   const menu = (text: string, revision: number) => (
-    <MentionCompletion
-      session={{ ...session, names }}
-      scope="test"
-      channelId="parent"
-      observation={{ revision, text, start: text.length, end: text.length }}
-      query={{ start: 0, end: text.length, query: text.slice(1) }}
-      publish={publish}
-    />
+    <AgentsContext.Provider value={page}>
+      <MentionCompletion
+        session={{ ...session, names }}
+        scope="test"
+        channelId="parent"
+        observation={{ revision, text, start: text.length, end: text.length }}
+        query={{ start: 0, end: text.length, query: text.slice(1) }}
+        publish={publish}
+      />
+    </AgentsContext.Provider>
   );
   // The profile cache starts cold: the first query finds the agent and reads
   // its profile, and the next query ranks it as verified.
@@ -2408,6 +2432,17 @@ it("in a DM, names directory namesakes by owner and puts the viewer's verified a
       [wesSol, "Wes’s Sol"],
     ]),
   );
+  // Only a loaded Agents page that lacks it calls it unlisted; one listing it,
+  // as an unfinished agent, does not.
+  const hint = () =>
+    (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items
+      .find((item) => item.id === mine)
+      ?.detail?.includes("Not in your Agents list");
+  expect(hint()).toBeFalsy();
+  act(() => showInventory({ ...inventory, status: "ready" }));
+  await waitFor(() => expect(hint()).toBe(true));
+  act(() => showInventory({ ...inventory, agents: [{ pubkey: mine }] }));
+  await waitFor(() => expect(hint()).toBeFalsy());
   names.dispose();
 });
 

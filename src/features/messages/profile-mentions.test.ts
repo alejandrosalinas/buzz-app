@@ -216,3 +216,138 @@ it("does not freeze bindings when Markdown falls back to plain text", () => {
     { text: content },
   ]);
 });
+
+it("binds a verified handle to its holder over a tagged namesake, in any case", () => {
+  const handleHolder = new Map<string, Profile>([
+    [
+      alice,
+      {
+        name: "Alice Canonical",
+        verified: {
+          displayName: "Alice Canonical",
+          username: "asmith",
+          status: "checked",
+        },
+      } as Profile,
+    ],
+    [mic, { name: "asmith" }],
+    [other, { name: "asmith jones" }],
+  ]);
+  const bound = (content: string, patch: Partial<ChannelMessage> = {}) =>
+    profileMentionParts(
+      { ...row, content, mentions: [alice, mic, other], ...patch },
+      handleHolder,
+    ).filter((part) => part.target);
+  expect(bound("@asmith and @ASmith, with @asmith jones")).toEqual([
+    { text: "@asmith", target: profileTarget(alice) },
+    { text: "@ASmith", target: profileTarget(alice) },
+    { text: "@asmith jones", target: profileTarget(other) },
+  ]);
+  // Send gives the longer name to its holder in any case, so the handle
+  // must not claim its prefix.
+  for (const mentions of [
+    [alice, mic, other],
+    [alice, other],
+  ]) {
+    for (const content of ["@ASmith jones", "@asmith Jones"])
+      expect(bound(content, { mentions })).toEqual([]);
+    expect(bound("@asmith jones", { mentions })).toEqual([
+      { text: "@asmith jones", target: profileTarget(other) },
+    ]);
+  }
+  // A hyphen continues a username, so a longer handle-like word binds no one,
+  // even when the handle's holder is the only person tagged.
+  expect(bound("@asmith-jones")).toEqual([]);
+  expect(bound("@asmith-jones", { mentions: [alice] })).toEqual([]);
+  // So does a period followed by more of the word, but not one ending a sentence.
+  expect(bound("@asmith.jones", { mentions: [alice] })).toEqual([]);
+  expect(bound("Ask @asmith.", { mentions: [alice] })).toEqual([
+    { text: "@asmith", target: profileTarget(alice) },
+  ]);
+  // An exact hyphenated handle still binds its holder; a longer word does not.
+  const hyphenated = new Map<string, Profile>([
+    [
+      alice,
+      {
+        name: "Alice Canonical",
+        verified: {
+          displayName: "Alice Canonical",
+          username: "asmith-jones",
+          status: "checked",
+        },
+      } as Profile,
+    ],
+  ]);
+  const alone = (content: string) =>
+    profileMentionParts(
+      { ...row, content, mentions: [alice] },
+      hyphenated,
+    ).filter((part) => part.target);
+  expect(alone("@asmith-jones, hi")).toEqual([
+    { text: "@asmith-jones", target: profileTarget(alice) },
+  ]);
+  expect(alone("@asmith-jones-extra")).toEqual([]);
+  // A cached verification may be stale, so it gives the handle no lead.
+  expect(
+    profileMentionParts(
+      { ...row, content: "@asmith", mentions: [alice, mic] },
+      new Map([
+        ...handleHolder,
+        [
+          alice,
+          {
+            name: "Alice Canonical",
+            verified: {
+              displayName: "Alice Canonical",
+              username: "asmith",
+              status: "cached",
+            },
+          } as Profile,
+        ],
+      ]),
+    ).filter((part) => part.target),
+  ).toEqual([]);
+  expect(
+    bound("@asmith", {
+      mentionLabels: [
+        { id: alice, names: ["Alice Canonical", "asmith"], handle: "asmith" },
+        { id: mic, names: ["asmith"] },
+      ],
+    }),
+  ).toEqual([{ text: "@asmith", target: profileTarget(alice) }]);
+});
+
+it("leaves a handle two tagged people share unbound, whichever is tagged first", () => {
+  const shared = (name: string) =>
+    ({
+      name,
+      verified: { displayName: name, username: "shared", status: "checked" },
+    }) as Profile;
+  const sharing = new Map<string, Profile>([
+    [alice, shared("Carol")],
+    [mic, shared("Dave")],
+  ]);
+  const labels = [
+    { id: alice, names: ["Carol", "shared"], handle: "shared" },
+    { id: mic, names: ["Dave", "shared"], handle: "shared" },
+  ];
+  for (const mentions of [
+    [alice, mic],
+    [mic, alice],
+  ]) {
+    const content = `@shared and @Shared, then @shared (${mic})`;
+    const expected = [
+      { text: `@shared and @Shared, then ` },
+      { text: `@shared (${mic})`, target: profileTarget(mic) },
+    ];
+    expect(profileMentionParts({ ...row, content, mentions }, sharing)).toEqual(
+      expected,
+    );
+    expect(
+      profileMentionParts(
+        { ...row, content, mentions, mentionLabels: labels },
+        undefined,
+      ),
+    ).toEqual(expected);
+  }
+});

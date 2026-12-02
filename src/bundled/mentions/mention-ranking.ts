@@ -12,6 +12,8 @@ export type MentionChoice = ReturnType<typeof mentionCandidates>[number] & {
   label: string;
   /** The generated key suffix that ends `label` (`Honey · 4prr`), if any. */
   qualifier?: string | undefined;
+  /** The viewer's only by a verified owner claim, not in their agent list. */
+  attested?: true | undefined;
 };
 const normalized = normalizeName;
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -146,6 +148,7 @@ const byRank = (a: Ranked, b: Ranked) => {
   return (
     compare(a.blockLabel, b.blockLabel) ||
     compare(a.block, b.block) ||
+    Number(!!a.c.attested) - Number(!!b.c.attested) ||
     b.recent - a.recent ||
     Number(b.c.managed) - Number(a.c.managed) ||
     a.online - b.online ||
@@ -183,9 +186,10 @@ function first<T>(items: T[], order: (a: T, b: T) => number, limit: number) {
  * and agents. Another community's agents follow everyone here. An exact
  * person and your own agents that start with the query's words lead; after
  * match quality, your own agents come first. Agents that
- * share a name form one block at its first visible label; recency, managed,
- * and presence order only that block. With `limit` (a whole number, 0 or
- * more), only the first `limit` choices of that order are returned.
+ * share a name form one block at its first visible label; listed before
+ * attested, then recency, managed, and presence order only that block. With
+ * `limit` (a whole number, 0 or more), only the first `limit` choices of that
+ * order are returned.
  */
 export function rankMentions(
   choices: readonly MentionChoice[],

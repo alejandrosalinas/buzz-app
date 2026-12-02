@@ -1,6 +1,9 @@
 import type { EventData } from "../relay/events";
 import type { LocalEvents, Outbox } from "../relay/outbox";
-import type { IdentityAttest } from "../relay/identity-archives";
+import {
+  type IdentityAttest,
+  UnattestedProfile,
+} from "../relay/identity-archives";
 import type { RelaySession } from "../relay/session";
 
 type RemovalSession = Pick<
@@ -22,13 +25,16 @@ export type OwnerConsent = { issue: OwnerProof; attest?: IdentityAttest };
 /** Archives the agent unless a read started now finds it archived already, so
  * a retry goes on past it. Rejects unless the relay confirms the archive.
  * "skipped": the community advertises no archive authority, so nothing is
- * hidden by one there and Delete goes on without it. */
+ * hidden by one there and Delete goes on without it.
+ * "unprofiled": with `allowMissingProfile`, the relay has no profile of it,
+ * so it can't be archived by its owner and nothing of it is there to hide. */
 export async function archiveAgent(
   session: Pick<RelaySession, "archives">,
   pubkey: string,
   signal: AbortSignal,
   owner?: OwnerConsent,
-): Promise<"archived" | "skipped"> {
+  allowMissingProfile?: boolean,
+): Promise<"archived" | "skipped" | "unprofiled"> {
   const { archives } = session;
   if (!archives.supported) return "skipped";
   if (!archives.writable)
@@ -41,13 +47,23 @@ export async function archiveAgent(
   // An unfinished read says nothing, least of all "not archived".
   if (state === "unknown") throw new Error("Archive state is unknown");
   if (state === "not-archived")
-    await archives.request(
-      "archive",
-      pubkey,
-      signal,
-      owner?.issue,
-      owner?.attest,
-    );
+    try {
+      await archives.request(
+        "archive",
+        pubkey,
+        signal,
+        owner?.issue,
+        owner?.attest,
+      );
+    } catch (error) {
+      if (
+        allowMissingProfile &&
+        error instanceof UnattestedProfile &&
+        error.missingProfile
+      )
+        return "unprofiled";
+      throw error;
+    }
   return "archived";
 }
 
@@ -62,8 +78,9 @@ export async function removeRelayAgent(
   pubkey: string,
   signal: AbortSignal,
   owner?: OwnerConsent,
+  allowMissingProfile?: boolean,
 ): Promise<void> {
-  await archiveAgent(session, pubkey, signal, owner);
+  await archiveAgent(session, pubkey, signal, owner, allowMissingProfile);
   await deleteAgentRecord(session, viewer, pubkey, signal);
   try {
     await removeAgentFromChannels(session, pubkey, signal);

@@ -7,14 +7,17 @@ export function SwitchPreferenceRow({
   icon,
   label,
   description,
+  feedback,
   id,
   "aria-label": ariaLabel,
+  "aria-describedby": ariaDescribedBy,
   ...props
 }: {
   variant?: "default" | "search";
   icon?: ReactNode;
   label: string;
   description?: string;
+  feedback?: ReactNode;
   "aria-label"?: string;
 } & Omit<ComponentProps<typeof Switch>, "label" | "aria-label">) {
   const generatedId = useId();
@@ -25,17 +28,25 @@ export function SwitchPreferenceRow({
       icon={icon}
       title={label}
       subtitle={description}
+      feedback={feedback}
       controlId={controlId}
       accessibleTitle={ariaLabel}
       disabled={props.disabled}
-      trailing={(labelProps) => (
-        <Switch
-          {...props}
-          {...labelProps}
-          id={controlId}
-          aria-label={ariaLabel ?? label}
-        />
-      )}
+      trailing={(labelProps) => {
+        const describedBy =
+          [labelProps["aria-describedby"], ariaDescribedBy]
+            .filter(Boolean)
+            .join(" ") || undefined;
+        return (
+          <Switch
+            {...props}
+            {...labelProps}
+            id={controlId}
+            aria-label={ariaLabel ?? label}
+            aria-describedby={describedBy}
+          />
+        );
+      }}
     />
   );
 }

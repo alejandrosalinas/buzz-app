@@ -23,6 +23,7 @@ import {
   QuotesIcon,
 } from "../../shared/design-system/icons";
 import { behindActiveOverlay } from "../../shared/design-system/overlayLayer";
+import { focusMovedAwayFromPopup } from "../../shared/design-system/ui/finalFocus";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   ContextMenuRoot,
@@ -275,6 +276,7 @@ function MessageActionBarControls({
     useRef<ReturnType<typeof captureSelectedQuote>>(undefined);
   const ownTrigger = useRef<HTMLButtonElement>(null);
   const trigger = menuTriggerRef ?? ownTrigger;
+  const popupRef = useRef<HTMLDivElement | null>(null);
   /** A menu item closes, so a toast naming `label` confirms its copy. The
    * toolbar's Copy link stays in view and passes no label: its own icon shows
    * the copy. A refusal raises a toast either way. */
@@ -308,20 +310,29 @@ function MessageActionBarControls({
   };
   const popup = (
     <MenuPopup
+      ref={(element) => {
+        if (element) popupRef.current = element;
+      }}
       align={children ? "start" : "end"}
       anchor={contextAnchor}
       data-message-id={messageId}
       // The shared popup preserves moved focus; retirement also revokes
       // return-focus ownership, including a retained hidden source row.
-      finalFocus={() =>
-        live.current && !handingOffFocus
-          ? children
-            ? contextFocus.current?.isConnected
-              ? contextFocus.current
-              : false
-            : !openedByPointer
-          : false
-      }
+      finalFocus={() => {
+        if (!live.current || handingOffFocus) return false;
+        if (!children) return !openedByPointer;
+        const target = contextFocus.current;
+        if (!target?.isConnected) return false;
+        // Base UI refines a landing to its first tabbable descendant, which
+        // would move a selected message's focus to its author. Unless the
+        // close moved focus elsewhere, the message takes it back itself.
+        if (rowRef?.current && target === rowRef.current) {
+          if (!focusMovedAwayFromPopup(popupRef.current, target))
+            target.focus({ preventScroll: true });
+          return false;
+        }
+        return target;
+      }}
     >
       <AfterMenuClose.Provider
         value={(action) => {

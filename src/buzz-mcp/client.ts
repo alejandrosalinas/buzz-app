@@ -167,8 +167,12 @@ export interface BuzzClient {
   /** The posting session's context size: the tokens of its last model call;
    * undefined when unknown. Each message it posts carries it. */
   contextTokens?(): number | undefined;
-  /** Reads the community as the agent. Every filter names its kinds. */
-  query(filters: readonly Filter[]): Promise<readonly BuzzEvent[]>;
+  /** Reads the community as the agent. Every filter names its kinds. A host
+   * may stop the read when `signal` aborts. */
+  query(
+    filters: readonly Filter[],
+    options?: { signal?: AbortSignal | undefined },
+  ): Promise<readonly BuzzEvent[]>;
   /** Latest live attachment state, read as this agent from a primary snapshot. */
   effectiveEdit?(id: string, channel: string): Promise<BuzzEvent>;
   /** Finds profiles whose `name` or `display_name` matches `query`, best

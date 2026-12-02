@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import type { Agents } from "../../features/agents/service";
 import { CreateChannelDialog } from "../../bundled/channels/CreateChannelDialog";
 import { revealCreatedChannel } from "../../features/channel-navigation/created-channel";
+import { newMessageTarget } from "../../features/channel-navigation/new-message-route";
 import { useSidebarPreferences } from "../../bundled/channels/useSidebarPreferences";
 import type { Navigation } from "../../features/navigation/controller";
 import { useRelayConnection } from "../../features/relay/react";
@@ -10,14 +11,8 @@ import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { splitPartition } from "../../features/relay/partition";
 import { NewWorkspace } from "../../features/solo/NewWorkspace";
-import {
-  resetNewChatProject,
-  soloDraftInput,
-} from "../../features/solo/SoloDraft";
-import {
-  soloDraftTarget,
-  resumeSoloDraftTarget,
-} from "../../features/channel-navigation/routes";
+import { soloDraftInput } from "../../features/solo/SoloDraft";
+import { resumeSoloDraftTarget } from "../../features/channel-navigation/routes";
 import { soloNavigationFor } from "../../features/channel-navigation/solo-navigation";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -95,14 +90,8 @@ function ReadyNewMenu({
     }
     if (kind === "dm") {
       if (scope)
-        void navigator.open({
-          version: 1,
-          kind: "page",
-          pluginId: "buzz.channels",
-          pageId: "channels",
-          scope,
-          route: { version: 1, params: "new-message" },
-        });
+        // Each is a new message; an addressed draft waits in Drafts & sent.
+        void navigator.open(newMessageTarget(scope, []));
       return;
     }
     const target = navigator.snapshot().entry?.target;
@@ -207,13 +196,7 @@ function ReadyNewMenu({
           finalFocus={finalFocus}
           onCreated={async (id) => {
             if (!current()) return;
-            if (await soloNavigationFor(session)?.openCreatedWorkspace(id))
-              return;
-            if (!current()) return;
-            resetNewChatProject(session.scope, id);
-            void navigator.open(
-              soloDraftTarget(session.scope, { project: id }),
-            );
+            await soloNavigationFor(session)?.openCreatedWorkspace(id);
           }}
         />
       )}

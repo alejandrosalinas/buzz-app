@@ -5,6 +5,7 @@ import { useIsPresent } from "motion/react";
 import {
   memo,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -19,8 +20,8 @@ import {
   ContextMenuRoot,
   ContextMenuTrigger,
   MenuPopup,
-  MenuRoot,
   MenuTrigger,
+  type MenuHandle,
 } from "../../shared/design-system/ui/Menu";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
@@ -35,9 +36,15 @@ import { ChannelActivityPopover } from "./ChannelActivityPopover";
 import { channelDurationLabel } from "./ChannelDurationField";
 import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import { ChannelSidebarRow } from "./ChannelSidebarRow";
+import { ChannelSidebarTile } from "./ChannelSidebarTile";
+import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { DmTypingBadge } from "./DmTypingBadge";
 import { usePresenceStatus } from "../../features/presence/react";
-import { UnreadBadge, ordinaryUnread, useConfirmedMute } from "./UnreadBadge";
+import { UnreadBadge, UnreadCount, ordinaryUnread } from "./UnreadBadge";
+import {
+  useConfirmedMute,
+  useNeedsYou,
+} from "../../features/relay/useNeedsYou";
 import { SoloChatTitle } from "../../features/solo/SoloChatTitle";
 import { useWorkingAgents } from "./useWorkingAgents";
 import { WorkingAgentsBadge } from "./WorkingAgentsBadge";
@@ -66,14 +73,13 @@ type ItemProps = {
   session: RelaySession;
   working: boolean;
   selected: string | undefined;
+  /** Just moved here: its card keeps it in view past the edge. */
+  held?: boolean | undefined;
   onSelect: (id: string) => void;
   navigation?: Navigation | undefined;
   onRename?: ((id: string) => boolean) | undefined;
   pendingClick?:
     | RefObject<ReturnType<typeof setTimeout> | undefined>
-    | undefined;
-  onShareChat?:
-    | ((channel: ChannelSummary, trigger: HTMLElement) => void)
     | undefined;
   onOpenThread: (channelId: string, rootId: string) => void;
   onOpenMessage: (channelId: string, messageId: string) => void;
@@ -104,6 +110,8 @@ type ItemProps = {
     sectionKey: string,
     anchor?: HTMLElement,
   ) => void;
+  actionsMenuHandle?: MenuHandle<unknown> | undefined;
+  actionsMenuOpen?: boolean;
   menuOpen?: boolean;
   menuAnchor?: HTMLElement | undefined;
   /** Only the open row receives content, so closed rows keep equal props. */
@@ -124,12 +132,17 @@ export const ChannelSidebarItem = memo(function ChannelSidebarItem(
     channel.id,
     working,
   );
-  const ordinary = useOrdinaryUnread(
+  const solo = channel.channelType === "solo";
+  // Solo is bold for any unread, as a DM is, and for anything that needs you:
+  // its row has no count, so bold is the only cue the edge pill can lead to.
+  const backlog = useOrdinaryUnread(
     session,
     channel.id,
-    channel.channelType === "dm",
+    channel.channelType === "dm" || solo,
     muted,
   );
+  const needs = useNeedsYou(session, channel.id);
+  const ordinary = backlog || (solo && needs.waiting);
   return (
     <ChannelSidebarItemCore
       {...props}
@@ -172,11 +185,11 @@ function ChannelSidebarItemCore({
   profile,
   session,
   selected,
+  held,
   onSelect,
   navigation,
   onRename,
   pendingClick,
-  onShareChat,
   onOpenThread,
   onOpenMessage,
   onOpenWorkingAgent,
@@ -186,6 +199,8 @@ function ChannelSidebarItemCore({
   sectionKey,
   selectFrame: SelectFrame,
   onOpenMenu,
+  actionsMenuHandle,
+  actionsMenuOpen = false,
   menuOpen = false,
   menuAnchor,
   menuContent,
@@ -210,76 +225,70 @@ function ChannelSidebarItemCore({
       ? channel.participants[0]
       : undefined;
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);
-  const actions = useRef<HTMLButtonElement>(null);
-  const actionsOpen = !!menuAnchor && menuAnchor === actions.current;
   const menuLabel = `Actions for ${channel.name}`;
   const channelActions = sidebarHome(channel) === "channels";
+  const rowActionKind =
+    menuEnabled &&
+    actionsMenuHandle &&
+    sectionKey &&
+    (channelActions || channel.channelType === "solo")
+      ? channelActions
+        ? ("channel" as const)
+        : ("solo" as const)
+      : undefined;
   // Keep the closing row's items through the popup's exit transition.
   const lastMenuContent = useRef<ReactNode>(undefined);
   useLayoutEffect(() => {
     if (menuContent !== undefined) lastMenuContent.current = menuContent;
   }, [menuContent]);
-  const popupContent = menuContent ?? lastMenuContent.current;
-  // The row re-renders on each unread, activity and selection change. Its
-  // closed menu keeps the same element, so React skips the menu's subtree.
+  // Each row keeps only a detached trigger bound to the sidebar's shared
+  // MenuRoot, preserving native keyboard focus without per-row roots/popups.
   const menuAction = useMemo(
     () =>
-      menuEnabled &&
-      (channelActions || channel.channelType === "solo") && (
-        <MenuRoot
-          open={menuOpen && present && actionsOpen}
-          onOpenChange={(open) => {
-            if (open && sectionKey && actions.current)
-              onOpenMenu?.(channel, sectionKey, actions.current);
-            else if (!open && actionsOpen) onCloseMenu?.();
-          }}
-          onOpenChangeComplete={(open) => {
-            if (!open) onMenuClosed?.(channel.id);
-          }}
-        >
-          <MenuTrigger
-            ref={actions}
-            render={(props) => (
-              <IconButton
-                {...props}
-                variant="bare"
-                size="compact"
-                aria-label={menuLabel}
-                data-channel-row-action={channelActions ? "" : undefined}
-                data-solo-row-action={channelActions ? undefined : ""}
-                icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
-              />
-            )}
-          />
-          <MenuPopup
-            align="end"
-            aria-label={menuLabel}
-            finalFocus={() => menuFinalFocus?.(channel.id) ?? false}
-          >
-            {popupContent}
-          </MenuPopup>
-        </MenuRoot>
+      rowActionKind &&
+      actionsMenuHandle && (
+        <MenuTrigger
+          handle={actionsMenuHandle}
+          render={(props) => (
+            <IconButton
+              {...props}
+              variant="bare"
+              size="compact"
+              aria-label={menuLabel}
+              data-channel-row-action={channelActions ? "" : undefined}
+              data-solo-row-action={channelActions ? undefined : ""}
+              data-row-action-channel={channel.id}
+              data-row-action-section={sectionKey}
+              icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+            />
+          )}
+        />
       ),
     [
-      menuEnabled,
+      rowActionKind,
+      actionsMenuHandle,
       channelActions,
-      channel,
-      menuOpen,
-      present,
-      actionsOpen,
+      channel.id,
       sectionKey,
-      onOpenMenu,
-      onCloseMenu,
-      onMenuClosed,
       menuLabel,
-      menuFinalFocus,
-      popupContent,
     ],
   );
   const Icon = channelIcon(channel);
+  const tiled = useContext(SidebarCardDisplayContext) === "icons";
+  const solo = channel.channelType === "solo";
   const plainRow = (
     <ChannelSidebarRow
       channel={channel}
+      tile={
+        tiled && (
+          <ChannelSidebarTile
+            channel={channel}
+            profile={profile}
+            presence={presence === "unknown" ? undefined : presence}
+            session={session}
+          />
+        )
+      }
       title={
         channel.channelType === "solo" ? (
           // Incoming renames animate; a rename saved here shows at once.
@@ -292,19 +301,16 @@ function ChannelSidebarItemCore({
         ) : undefined
       }
       menuAction={menuAction}
+      rowActionKind={rowActionKind}
+      actionMenuOpen={actionsMenuOpen}
       sharedDescription={
-        onShareChat && channel.channelType === "solo"
+        channel.channelType === "solo"
           ? soloSharedMarkId(channel.id)
           : undefined
       }
       sharedAction={
-        onShareChat &&
         channel.channelType === "solo" && (
-          <ChatSharedMark
-            session={session}
-            channel={channel}
-            onOpen={(trigger) => onShareChat(channel, trigger)}
-          />
+          <ChatSharedMark session={session} channel={channel} />
         )
       }
       working={agents.length > 0}
@@ -370,11 +376,29 @@ function ChannelSidebarItemCore({
         <>
           <span className={styles.indicatorStack} data-channel-indicators="">
             <span className={styles.indicatorLayer}>
-              <UnreadBadge
-                session={session}
-                channelId={channel.id}
-                dm={channel.channelType === "dm"}
-              />
+              {solo ? (
+                // Solo is bold in a list. A tile has no text to bold, so it
+                // shows a dot instead, never a count, and typing takes the
+                // corner while an agent works.
+                <UnreadBadge
+                  session={session}
+                  channelId={channel.id}
+                  labelUnread="all"
+                  unreadDot={tiled && agents.length === 0}
+                />
+              ) : tiled ? (
+                <UnreadCount
+                  session={session}
+                  channelId={channel.id}
+                  dm={channel.channelType === "dm"}
+                />
+              ) : (
+                <UnreadBadge
+                  session={session}
+                  channelId={channel.id}
+                  dm={channel.channelType === "dm"}
+                />
+              )}
             </span>
             <WorkingAgentsBadge
               agents={agents}
@@ -439,6 +463,7 @@ function ChannelSidebarItemCore({
         );
       }}
       selected={selected}
+      held={held}
       presenceDescription={
         presence === "unknown" ? undefined : `Presence: ${presence}`
       }
@@ -479,7 +504,7 @@ function ChannelSidebarItemCore({
   if (!menuEnabled) return rendered;
   return (
     <ContextMenuRoot
-      open={menuOpen && present && !actionsOpen}
+      open={menuOpen && present}
       onOpenChange={(open) => {
         if (open) {
           if (sectionKey) onOpenMenu?.(channel, sectionKey);

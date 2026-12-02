@@ -12,7 +12,7 @@ Find and mention people, agents, and teams while you write.
 
 # Mention rules
 
-`version 4` · `client contract` · `uses existing tags`
+`version 5` · `client contract` · `uses existing tags`
 
 ## Abstract
 
@@ -176,6 +176,21 @@ is not a letter, mark, or digit. A query that contains whitespace matches only
 at tiers 0 and 1. Nothing else matches. Text inside a word does not match:
 `oney` does not find `Honey`. This check is the `matching` fixture section.
 
+**People search** (not mentions) MAY also match a query of several words in
+any order, as tier 4 after tier 3: split the query into words as the name is
+(runs of letters, marks and digits, so `smith-jones` is two); every word
+but the last equals a different word of the name, and the last starts another
+one. So `okafor ines` and `okafor in` find `Ines Okafor`, but `in ok` does not
+(only the last word may be a prefix), and `ines ines`
+does not (each query word needs its own name word). This is the relay's
+NIP-50 word rule, so people the relay returns and people a client already
+knows match alike. It uses the same normalization and words as above, and
+applies only to a query that has whitespace; for those, tiers 0 and 1 still
+win. Mention choosers MUST NOT use tier 4: a mention keeps a multi-word query
+open only while it starts a known name (section 2), and `@mary j` still
+lists `Mary Jane` and not `Jay Mary Jane`. The `peopleSearch` fixtures pin
+tier 4; the `matching` fixtures stay the mention rule.
+
 A choice's **match** is the tier of its label. If the label does not match, the
 match is 4 plus the best tier among its aliases. A choice with no aliases never
 matches a non-empty name query. An exact public key (Terms) is not a name
@@ -210,9 +225,11 @@ Remove choices that do not match. Sort the rest by the first rule that differs:
 8. On an equal block label: a person before an agent block. Two agent blocks
    are ordered by normalized name, and two people by key.
 9. Inside a block:
-   1. more recent explicit choice in this channel first;
-   2. managed agents first;
-   3. presence: online, then away, then unknown.
+   1. the viewer's own agents before agents that are the viewer's only by a
+      verified owner claim (often an old copy);
+   2. more recent explicit choice in this channel first;
+   3. managed agents first;
+   4. presence: online, then away, then unknown.
 10. Normalized label, by UTF-16 code unit order.
 11. Key.
 
@@ -448,6 +465,7 @@ each choice supplies its own label.
 | Section | Tests |
 | --- | --- |
 | `matching` | Section 3. `expected` is the tier of `label` for `query` (0 to 3), or `null` when it does not match. |
+| `peopleSearch` | Section 3 people search, with tier 4 on. `expected` is the tier (0 to 4), or `null`. Mention choosers must not match a case here that `matching` does not. |
 | `ranking` | Sections 3 and 4. `expected` is the full ordered key list. |
 | `space` | Section 5 exact name among one complete choice set. The local-first step is tested only in the desktop UI tests. `expected` is a key or `null`. |
 | `query` | Section 2 syntax. `expected` is `{start, end, query}` or `null`. |
@@ -456,7 +474,7 @@ each choice supplies its own label.
 | `tags.read` | Section 8 reader. `expected` is `{mentions, references}`. |
 
 Choice defaults: `label` is `name`, `aliases` is `[name]`, and `agent`, `owned`,
-and `managed` are false. `elsewhere` (the host of another community) is absent. `history` maps a key to recency (higher is newer).
+`attested` (owned only by a verified owner claim) and `managed` are false. `elsewhere` (the host of another community) is absent. `history` maps a key to recency (higher is newer).
 `presence` maps a key to `online` or `away`; a missing key is unknown.
 
 Section 6 and the prompt in section 7 are interaction rules. Test them with

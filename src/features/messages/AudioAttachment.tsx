@@ -21,6 +21,12 @@ import styles from "./Messages.module.css";
 import { useMediaElementSource } from "./use-media-element-source";
 import mediaStyles from "./VideoPlayer.module.css";
 import { MediaDownloadAction } from "./MediaDownloadAction";
+import {
+  liveKey,
+  type PlaybackHandoff,
+  useBorrowedMedia,
+  useLiveMediaOwner,
+} from "./live-media";
 
 const ENDED_DURATION_CORRECTION_MIN_SECONDS = 0.05;
 // Old Buzz voice notes include a 1 fps 16x16 video track, so container
@@ -40,10 +46,18 @@ export function AudioAttachment({
   attachment,
   source,
   allowDownload = true,
+  handoff,
+  onLent,
 }: {
   attachment: Attachment;
   source: string;
   allowDownload?: boolean;
+  /** A details message's clip: its brief's player is the one live player,
+   * and its reader plays it rather than load the clip again. */
+  handoff?: PlaybackHandoff | undefined;
+  /** Whether a reader has borrowed this brief's player, and will give it
+   * back. Must be stable. */
+  onLent?: ((lent: boolean) => void) | undefined;
 }) {
   const active = useConversationPresentation();
   const audio = useRef<HTMLAudioElement>(null);
@@ -62,6 +76,38 @@ export function AudioAttachment({
   const element = useMediaElementSource(source);
   const elementSource = element.src;
   const failed = failedSource === source || element.unavailable;
+  const live =
+    handoff && !failed ? liveKey(handoff, attachment.url) : undefined;
+  useLiveMediaOwner(handoff?.reader ? undefined : live, audio, {
+    active,
+    onLent,
+  });
+  // A reader plays its brief's clip, which draws nothing, where it is.
+  const borrowed = useBorrowedMedia(handoff?.reader ? live : undefined);
+  useLayoutEffect(() => {
+    if (!borrowed) return;
+    const sync = () => {
+      setCurrentTime(borrowed.currentTime);
+      setIsPlaying(!borrowed.paused && !borrowed.ended);
+      const measured = finiteDuration(borrowed.duration);
+      if (measured !== undefined) setDuration(measured);
+    };
+    sync();
+    const events = [
+      "play",
+      "pause",
+      "ended",
+      "timeupdate",
+      "seeked",
+      "durationchange",
+      "loadedmetadata",
+    ];
+    for (const name of events) borrowed.addEventListener(name, sync);
+    return () => {
+      for (const name of events) borrowed.removeEventListener(name, sync);
+    };
+  }, [borrowed]);
+  const player = () => borrowed ?? audio.current;
   const playLabel = attachment.name ? `Play ${attachment.name}` : "Play audio";
   const pauseLabel = attachment.name
     ? `Pause ${attachment.name}`
@@ -119,60 +165,62 @@ export function AudioAttachment({
       className={`${styles.audioAttachment} ${mediaStyles.controls}`}
       aria-label={attachment.name || "Audio playback"}
     >
-      {/* biome-ignore lint/a11y/useMediaCaption: signed attachment metadata has no caption track URL. */}
-      <audio
-        ref={setAudio}
-        src={elementSource}
-        preload="metadata"
-        onLoadedMetadata={(event) => syncDuration(event.currentTarget)}
-        onDurationChange={(event) => syncDuration(event.currentTarget)}
-        onTimeUpdate={(event) =>
-          setCurrentTime(event.currentTarget.currentTime)
-        }
-        onPlay={(event) => {
-          claimAudio(event.currentTarget);
-          setCurrentTime(event.currentTarget.currentTime);
-          setIsPlaying(true);
-        }}
-        onPause={(event) => {
-          releaseAudio(event.currentTarget);
-          setIsPlaying(false);
-        }}
-        onEnded={(event) => {
-          const measured = finiteDuration(event.currentTarget.currentTime);
-          const durationGap =
-            measured !== undefined && duration !== undefined
-              ? duration - measured
-              : undefined;
-          const shouldCorrectDuration =
-            endedDuration.current === undefined &&
-            measured !== undefined &&
-            durationGap !== undefined &&
-            durationGap > ENDED_DURATION_CORRECTION_MIN_SECONDS &&
-            durationGap <= ENDED_DURATION_CORRECTION_MAX_SECONDS;
-          const nextDuration = shouldCorrectDuration
-            ? measured
-            : (duration ?? measured);
-          if (shouldCorrectDuration) {
-            endedDuration.current = measured;
-            setDuration(measured);
+      {!borrowed && (
+        // biome-ignore lint/a11y/useMediaCaption: signed attachment metadata has no caption track URL.
+        <audio
+          ref={setAudio}
+          src={elementSource}
+          preload="metadata"
+          onLoadedMetadata={(event) => syncDuration(event.currentTarget)}
+          onDurationChange={(event) => syncDuration(event.currentTarget)}
+          onTimeUpdate={(event) =>
+            setCurrentTime(event.currentTarget.currentTime)
           }
-          if (nextDuration !== undefined) setCurrentTime(nextDuration);
-          releaseAudio(event.currentTarget);
-          setIsPlaying(false);
-        }}
-        onError={(event) => {
-          releaseAudio(event.currentTarget);
-          setFailedSource(source);
-        }}
-      />
+          onPlay={(event) => {
+            claimAudio(event.currentTarget);
+            setCurrentTime(event.currentTarget.currentTime);
+            setIsPlaying(true);
+          }}
+          onPause={(event) => {
+            releaseAudio(event.currentTarget);
+            setIsPlaying(false);
+          }}
+          onEnded={(event) => {
+            const measured = finiteDuration(event.currentTarget.currentTime);
+            const durationGap =
+              measured !== undefined && duration !== undefined
+                ? duration - measured
+                : undefined;
+            const shouldCorrectDuration =
+              endedDuration.current === undefined &&
+              measured !== undefined &&
+              durationGap !== undefined &&
+              durationGap > ENDED_DURATION_CORRECTION_MIN_SECONDS &&
+              durationGap <= ENDED_DURATION_CORRECTION_MAX_SECONDS;
+            const nextDuration = shouldCorrectDuration
+              ? measured
+              : (duration ?? measured);
+            if (shouldCorrectDuration) {
+              endedDuration.current = measured;
+              setDuration(measured);
+            }
+            if (nextDuration !== undefined) setCurrentTime(nextDuration);
+            releaseAudio(event.currentTarget);
+            setIsPlaying(false);
+          }}
+          onError={(event) => {
+            releaseAudio(event.currentTarget);
+            setFailedSource(source);
+          }}
+        />
+      )}
       <IconButton
         size="sm"
         variant="ghost"
         type="button"
         aria-label={isPlaying ? pauseLabel : playLabel}
         onClick={() => {
-          const element = audio.current;
+          const element = player();
           if (!element) return;
           if (element.paused) void element.play().catch(() => {});
           else element.pause();
@@ -216,7 +264,7 @@ export function AudioAttachment({
           aria-valuetext={valueText}
           onChange={(event) => {
             const next = Number(event.currentTarget.value);
-            const element = audio.current;
+            const element = player();
             if (element) element.currentTime = next;
             setCurrentTime(next);
           }}

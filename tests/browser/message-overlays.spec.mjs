@@ -588,6 +588,44 @@ test("enlarged media review reflows comments and keeps playback controls reachab
   await expect(comments).toBeVisible();
 });
 
+// Browser-only: the viewer and a dialog opened from it share a layer, and only
+// painting order says which of them takes a press.
+test("a dialog opened from media review covers the viewer's controls", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/media-review.html?photo");
+  const review = page.getByRole("dialog", {
+    name: "Image viewer",
+    exact: true,
+  });
+  await review
+    .getByRole("complementary", { name: "Media comments" })
+    .getByRole("textbox", { name: "Reply to thread" })
+    .fill("see docs");
+  const takesPress = (control) =>
+    control.evaluate((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return node.contains(
+        document.elementFromPoint(x + width / 2, y + height / 2),
+      );
+    });
+  const controls = [];
+  for (const name of ["Hide comments", "Close fullscreen viewer"]) {
+    const control = review.getByRole("button", { name, exact: true });
+    await expect.poll(() => takesPress(control)).toBe(true);
+    controls.push(await control.elementHandle());
+  }
+  await review
+    .getByRole("button", { name: "Toggle formatting", exact: true })
+    .click();
+  await review.getByRole("button", { name: "Link", exact: true }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Add link", exact: true }),
+  ).toBeVisible();
+  for (const control of controls)
+    await expect.poll(() => takesPress(control)).toBe(false);
+});
+
 // Browser-only: a CSS transform transition on an ancestor moves the top-layer
 // toolbar's slot without resizing, mutating or scrolling anything observable.
 test("comment actions revealed while the drawer slides realign when it settles", async ({

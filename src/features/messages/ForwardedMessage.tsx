@@ -139,7 +139,7 @@ export function ForwardedMessage({
         </Button>
       )}
       {attachments}
-      {source.row && onOpenLink && (
+      {source.found && onOpenLink && (
         <span className="text-caption">
           <button
             type="button"

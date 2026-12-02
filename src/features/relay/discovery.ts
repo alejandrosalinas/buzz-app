@@ -166,6 +166,7 @@ export class DiscoveryState {
       this.overflowRevision++;
       return false;
     }
+    this.invalidateSummary(id);
     map.set(id, event);
     this.retainedBytes = bytes;
     return true;
@@ -375,7 +376,7 @@ export class DiscoveryState {
     if (this.denied.has(id))
       return this.confirmedPreviews.has(id) && this.open(id);
     const roster = this.rosters.get(id);
-    if (roster && hasTag(roster, "p", this.viewer)) return true;
+    if (roster && this.parse(roster).member) return true;
     return (
       this.open(id) || (!roster && !this.metadata.has(id) && !this.complete)
     );
@@ -392,19 +393,18 @@ export class DiscoveryState {
       this.canAccess(id) &&
       !this.denied.has(id) &&
       !this.cached.has(id) &&
-      (roster
-        ? hasTag(roster, "p", this.viewer)
-        : !this.complete && !this.open(id))
+      (roster ? this.parse(roster).member : !this.complete && !this.open(id))
     );
   }
   canWrite(id: string): boolean {
     return this.canParticipate(id) && this.viewerRole(id) !== "guest";
   }
   // Per signed roster event, so a large roster is not parsed, sorted and
-  // scanned for the (fixed) viewer again on every `get`.
+  // scanned for the (fixed) viewer again on every `get` or access check.
   private readonly parsed = new WeakMap<
     RelayEvent,
     {
+      member: boolean;
       members: readonly string[];
       owners: readonly string[];
       viewerRole: ChannelSummary["viewerRole"];
@@ -418,6 +418,7 @@ export class DiscoveryState {
       );
       const role = entries.length === 1 ? entries[0]?.[3] : undefined;
       parsed = {
+        member: entries.length > 0,
         members: rosterKeys(roster),
         owners: rosterKeys(roster, "owner"),
         // A contradictory guest entry cannot restore writing through another role.
@@ -437,7 +438,7 @@ export class DiscoveryState {
   }
   authorized(id: string): boolean {
     const roster = this.rosters.get(id);
-    return !this.denied.has(id) && !!roster && hasTag(roster, "p", this.viewer);
+    return !this.denied.has(id) && !!roster && this.parse(roster).member;
   }
   metadataVersion(id: string): RelayEvent | undefined {
     return this.metadata.get(id);
@@ -471,10 +472,41 @@ export class DiscoveryState {
     const event = this.metadata.get(id);
     return !!event && soloChannelMetadata(event);
   }
+  // The summary last built from a channel's signed events, keyed by its
+  // roster or else its metadata, with the access it was built for. Callers
+  // read summaries on every event batch, so an unchanged channel is not
+  // parsed again and keeps its identity.
+  private readonly summaries = new WeakMap<
+    RelayEvent,
+    {
+      joined: boolean;
+      cached: boolean;
+      summary: ChannelSummary;
+    }
+  >();
+  private invalidateSummary(id: string) {
+    // The old key can survive a metadata change or a roster omission.
+    const key = this.rosters.get(id) ?? this.metadata.get(id);
+    if (key) this.summaries.delete(key);
+  }
   get(id: string): ChannelSummary | undefined {
     const starting = this.starting.get(id);
     if (starting) return starting;
-    if (!this.canAccess(id) || (!this.authorized(id) && !this.open(id))) return;
+    if (!this.canAccess(id)) return;
+    const joined = this.authorized(id);
+    if (!joined && !this.open(id)) return;
+    const key = this.rosters.get(id) ?? this.metadata.get(id);
+    if (!key) return;
+    const cached = this.cached.has(id);
+    const last = this.summaries.get(key);
+    if (last && last.joined === joined && last.cached === cached)
+      return last.summary;
+    // Shared by every caller from now on, so no caller may change it.
+    const summary = Object.freeze(this.summarize(id));
+    this.summaries.set(key, { joined, cached, summary });
+    return summary;
+  }
+  private summarize(id: string): ChannelSummary {
     const event = this.metadata.get(id);
     // The relay tags a system roster too, so a roster that arrives before its
     // metadata (the full pass reads names later) never lists as a channel.
@@ -566,6 +598,7 @@ export class DiscoveryState {
   clearCached() {
     for (const id of this.cached) {
       this.deny(id);
+      this.invalidateSummary(id);
       // Clearing must allow a fresh identical signed roster to regrant access.
       for (const map of [this.rosters, this.metadata, this.creations]) {
         const event = map.get(id);

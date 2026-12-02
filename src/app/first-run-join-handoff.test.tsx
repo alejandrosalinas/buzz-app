@@ -249,7 +249,7 @@ async function firstRunWithAddress(
     await vi.advanceTimersByTimeAsync(15_000);
   });
   await user.click(
-    await screen.findByRole("button", { name: "Other options" }),
+    await screen.findByRole("button", { name: "Join with an invite link" }),
   );
   await user.type(
     await screen.findByRole("textbox", {
@@ -259,6 +259,10 @@ async function firstRunWithAddress(
   );
   await user.click(
     await screen.findByRole("button", { name: "Sign in with Builderlab" }),
+  );
+  // The account has no key linked yet, which this sign-in confirms first.
+  await user.click(
+    await screen.findByRole("button", { name: "Create a new identity anyway" }),
   );
   const dialog = await screen.findByRole("dialog", {
     name: "Join a community",

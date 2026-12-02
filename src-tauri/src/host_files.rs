@@ -789,6 +789,7 @@ impl Drop for ManagedLock {
 
 /// One verified fixed lock covers accounting through final eligibility/cleanup.
 fn managed_lock(root: &Path) -> Result<ManagedLock, String> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -1221,7 +1222,7 @@ mod tests {
         let expected = serde_json::json!([{
             "name": "checkout",
             "path": root.join("checkout").to_str().unwrap(),
-            "displayPath": root.join("checkout").to_str().unwrap(),
+            "displayPath": crate::workspace_folder::display(&root.join("checkout"), dirs::home_dir().as_deref()).unwrap(),
         }]);
         let plugin = |fixture: &managed_tests::Fixture, revision: &str, path: &str| {
             let body =

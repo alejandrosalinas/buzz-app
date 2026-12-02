@@ -230,6 +230,7 @@ function setup({
     clientHeight: 668,
     scrollHeight: 3706,
     scrollTop: 2388,
+    style: { getPropertyValue: () => "" },
     ownerDocument: Object.assign(new EventTarget(), {
       defaultView: new EventTarget(),
     }),

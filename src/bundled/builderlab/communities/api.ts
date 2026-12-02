@@ -61,6 +61,15 @@ export type Reply = {
 };
 type Body = Record<string, string | number>;
 
+/**
+ * An identity conflict: what happened and what to try, never which account
+ * or identity it is, nor a promise to unlink it.
+ */
+export const IDENTITY_ALREADY_BOUND =
+  "This Builderlab account already has a different Buzz identity. You may have used Buzz with this email on another device. Sign in with that identity’s private key, or try another email. If that doesn’t work, contact support.";
+export const PUBKEY_ALREADY_BOUND =
+  "This Buzz identity is already connected to a different Builderlab account. You may have signed in with a different email before. Try that one. If that doesn’t work, contact support.";
+
 const messages: Record<string, string> = {
   missing_mapping: "Connect your Buzz identity before creating a community.",
   invalid_name: "Use lowercase letters, numbers, and hyphens.",
@@ -69,10 +78,8 @@ const messages: Record<string, string> = {
   unauthorized:
     "This Builderlab account can't manage Buzz identities right now. Try signing in again.",
   relay_unavailable: "Community provisioning is temporarily unavailable.",
-  identity_already_bound:
-    "This Builderlab account is connected to another Buzz identity.",
-  pubkey_already_bound:
-    "This Buzz identity is connected to another Builderlab account.",
+  identity_already_bound: IDENTITY_ALREADY_BOUND,
+  pubkey_already_bound: PUBKEY_ALREADY_BOUND,
   not_owner: "Only the community owner can do that.",
   transferee_not_registered:
     "That person needs a connected Buzz identity before you can transfer ownership to them.",
@@ -90,6 +97,9 @@ const messages: Record<string, string> = {
     "The deletion service returned an invalid response. Check deletion status before trying anything else.",
 };
 
+/** What leads a failure's reference code, on its own line after the copy. */
+const REFERENCE = "Reference code for support:";
+
 export class ApiFailure extends Error {
   constructor(
     readonly code: string,
@@ -97,10 +107,27 @@ export class ApiFailure extends Error {
     readonly correlationId?: string,
   ) {
     super(
-      correlationId ? `${message} Correlation ID: ${correlationId}` : message,
+      correlationId ? `${message}\n${REFERENCE} ${correlationId}` : message,
     );
     this.name = "ApiFailure";
   }
+}
+
+/**
+ * A failure's copy and, apart from it, the reference code `ApiFailure` put
+ * after it, so the code can show as a secondary line rather than end the
+ * sentence.
+ */
+export function withReference(message: string): {
+  text: string;
+  reference?: string;
+} {
+  const at = message.lastIndexOf(`\n${REFERENCE} `);
+  if (at < 0) return { text: message };
+  return {
+    text: message.slice(0, at),
+    reference: message.slice(at + REFERENCE.length + 2),
+  };
 }
 
 export function quotaLimitMessage(limit?: number | null) {

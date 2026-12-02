@@ -419,10 +419,11 @@ it("orders metadata before actions and dismisses each edit layer with Escape", a
   await user.tab();
   expect(edit).toHaveFocus();
   await user.tab();
-
-  expect(screen.getByRole("button", { name: "Copy channel id" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Edit duration" })).toHaveFocus();
   await user.tab();
   expect(screen.getByRole("button", { name: "Leave channel" })).toHaveFocus();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Copy channel id" })).toHaveFocus();
   await user.click(edit);
   expect(
     screen.getByRole("dialog", { name: "Edit channel details" }),
@@ -443,7 +444,7 @@ it.each([
   ["an editor", true],
   ["a member", false],
 ])(
-  "links the description for %s without the editor taking its clicks",
+  "links the description and honors write access for %s",
   async (_, canEdit) => {
     const h = harness();
     h.load.mockResolvedValue({ ...base, canEdit });
@@ -471,7 +472,7 @@ it.each([
       </ChannelSettingsPanel>
     );
     const { rerender } = render(
-      panel("R2 runbook: https://example.com/r2-runbook · see #ops"),
+      panel("**R2 runbook**: https://example.com/r2-runbook · see #ops"),
     );
     await waitFor(() =>
       expect(
@@ -480,34 +481,45 @@ it.each([
     );
     const edit = screen.queryByRole("button", { name: "Edit description" });
     expect(!!edit).toBe(canEdit);
-    const description = screen.getAllByRole("definition")[0];
-    if (!description) throw new Error("Missing description");
+    const panelRegion = screen.getByRole("complementary", {
+      name: "Channel settings",
+    });
     await user.click(
-      within(description).getByRole("link", {
+      within(panelRegion).getByRole("link", {
         name: "https://example.com/r2-runbook",
       }),
     );
     expect(open).toHaveBeenLastCalledWith("https://example.com/r2-runbook");
-    await user.click(within(description).getByRole("link", { name: "#ops" }));
+    await user.click(within(panelRegion).getByRole("link", { name: "#ops" }));
     expect(open).toHaveBeenLastCalledWith("buzz://channel/ops");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(within(panelRegion).getByText("R2 runbook"));
     if (edit) {
       // The rendered value follows; its Markdown source would read twice.
       expect(edit).not.toHaveAccessibleDescription();
-      await user.click(edit);
       await waitFor(() =>
         expect(
           screen.getByRole("textbox", { name: "Description" }),
         ).toHaveFocus(),
       );
       await user.keyboard("{Escape}");
+    } else {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     }
     for (const [value, shown] of [
       ["", "No description"],
       [undefined, "Not available"],
     ] as const) {
       rerender(panel(value));
-      expect(screen.getAllByRole("definition")[0]).toHaveTextContent(shown);
+      const placeholder = within(panelRegion).queryByText(shown);
+      if (canEdit) {
+        expect(placeholder).toBeVisible();
+        expect(
+          within(panelRegion).getByRole("button", { name: "Edit description" }),
+        ).toBeEnabled();
+      } else {
+        expect(placeholder).not.toBeInTheDocument();
+      }
       expect(screen.queryByRole("link")).not.toBeInTheDocument();
     }
   },
@@ -595,9 +607,6 @@ it.each(["save", "check"] as const)(
       expect(edit).toHaveAccessibleName("Edit description");
       expect(edit).toBeDisabled();
       expect(edit).toHaveAttribute("aria-busy", "true");
-      expect(
-        edit.querySelector(".motion-safe\\:animate-spin"),
-      ).toBeInTheDocument();
       expect(action).toHaveAttribute("aria-busy", "true");
       expect(
         screen.queryByText(/Saving channel details/),
@@ -1405,14 +1414,7 @@ it.each(["description", "channel name"])(
     const row = await screen.findByRole("button", { name: `Edit ${field}` });
     expect(row).toHaveAttribute("aria-haspopup", "dialog");
     expect(row).not.toHaveTextContent("Edit");
-    expect(row.querySelector("svg")?.parentElement).toHaveAttribute(
-      "aria-hidden",
-      "true",
-    );
-    expect(row.querySelector("svg")).toHaveAttribute(
-      "width",
-      field === "channel name" ? "1rem" : "0.875rem",
-    );
+    expect(row.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
     expect(
       screen.queryByRole("button", { name: "Edit details" }),
     ).not.toBeInTheDocument();
@@ -1505,3 +1507,39 @@ it("keeps invited-only Read access intact when editing details", async () => {
     expect.any(AbortSignal),
   );
 });
+
+it.each([
+  ["ongoing", undefined, "Ongoing"],
+  ["temporary", 604800, "Temporary"],
+] as const)(
+  "opens the editor focused on %s duration and restores focus on close",
+  async (_, ttlSeconds, radioName) => {
+    const h = harness();
+    h.load.mockResolvedValue({ ...base, ttlSeconds });
+    const user = userEvent.setup();
+    render(
+      <ChannelSettingsPanel
+        scope="community:viewer"
+        channel={{
+          ...channel,
+          visibility: "public",
+          ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+        }}
+        details={h.capability}
+        close={() => {}}
+      >
+        Diagnostics
+      </ChannelSettingsPanel>,
+    );
+    const trigger = await screen.findByRole("button", {
+      name: "Edit duration",
+    });
+    await user.click(trigger);
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: radioName })).toHaveFocus(),
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  },
+);

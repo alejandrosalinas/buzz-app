@@ -49,6 +49,7 @@ import { openFromTab } from "../../features/panels/opening-pane";
 import { ConversationTab as ConversationReader } from "./ConversationTab";
 import { panelOpening } from "../../features/panels/service";
 import { coveringDock, useCoveredByDock } from "./useCoveredByDock";
+import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "./Channels.module.css";
 import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import { WorkspaceRow } from "./WorkspaceRow";
@@ -490,129 +491,130 @@ export function PageTabs({
             inert={covered}
             aria-hidden={covered || undefined}
           >
-            <PanelWorkspace
-              main
-              tabMenu={tabMenu}
-              drag={secondary.drag.main}
-              label={`${label} tabs`}
-              focusOnMount={false}
-              adoptSelection={closes}
-              value={secondary.selectedMain}
-              select={(tab) =>
-                tabState.selectMain(tab === "conversation" ? undefined : tab)
-              }
-              actions={
-                hasTabs &&
-                !showingPanel && (
-                  <span className={panelStyles.paneToggle}>
-                    {paneToggle(
-                      () => tabState.setPaneOpen(true),
-                      secondary.splitTrigger,
-                    )}
-                  </span>
-                )
-              }
-              items={[
-                {
-                  id: "conversation",
-                  label,
-                  icon,
-                  toolbar: (workspace?.headerActions ||
-                    !!workspace?.actions?.length) && (
-                    <>
-                      {workspace?.headerActions}
-                      {!!workspace?.actions?.length && (
-                        <MenuRoot>
-                          <MenuTrigger
-                            render={
-                              <IconButton
-                                hint="familiar"
-                                size="sm"
-                                aria-label="Conversation actions"
-                                title="Conversation actions"
-                                icon={
-                                  <DotsThreeIcon
-                                    size="1rem"
-                                    aria-hidden="true"
-                                  />
-                                }
-                              />
+            {/* Each region is its own card on the window's tint. */}
+            <Panel as="div" flat joined>
+              <PanelWorkspace
+                main
+                tabMenu={tabMenu}
+                drag={secondary.drag.main}
+                label={`${label} tabs`}
+                focusOnMount={false}
+                adoptSelection={closes}
+                value={secondary.selectedMain}
+                select={(tab) =>
+                  tabState.selectMain(tab === "conversation" ? undefined : tab)
+                }
+                actions={
+                  hasTabs &&
+                  !showingPanel && (
+                    <span className={panelStyles.paneToggle}>
+                      {paneToggle(
+                        () => tabState.setPaneOpen(true),
+                        secondary.splitTrigger,
+                      )}
+                    </span>
+                  )
+                }
+                items={[
+                  {
+                    id: "conversation",
+                    label,
+                    icon,
+                    toolbar: (workspace?.headerActions ||
+                      !!workspace?.actions?.length) && (
+                      <>
+                        {workspace?.headerActions}
+                        {!!workspace?.actions?.length && (
+                          <MenuRoot>
+                            <MenuTrigger
+                              render={
+                                <IconButton
+                                  hint="familiar"
+                                  size="sm"
+                                  aria-label="Conversation actions"
+                                  title="Conversation actions"
+                                  icon={
+                                    <DotsThreeIcon
+                                      size="1rem"
+                                      aria-hidden="true"
+                                    />
+                                  }
+                                />
+                              }
+                            />
+                            <MenuPopup align="end">
+                              {workspace.actions.map((action) => (
+                                <MenuItem
+                                  key={action.label}
+                                  onClick={() => action.run()}
+                                >
+                                  {action.label}
+                                </MenuItem>
+                              ))}
+                            </MenuPopup>
+                          </MenuRoot>
+                        )}
+                      </>
+                    ),
+                    actions: workspace?.actions,
+                    content: workspace ? (
+                      <WorkspaceRow
+                        aside={workspace.aside}
+                        width={workspace.asideWidth}
+                        open={workspace.asideOpen}
+                        onOpenChange={workspace.onAsideOpenChange}
+                        onFloatingChange={workspace.onAsideFloatingChange}
+                      >
+                        {primaryTab &&
+                        primaryChannel &&
+                        secondary.canOpenConversation(primaryChannel.id) ? (
+                          <ConversationReader
+                            key={JSON.stringify(primaryTarget)}
+                            tab={primaryTab}
+                            intro={workspace.intro}
+                            trailing={workspace.trailing}
+                            subthreadId={primaryTarget?.subthreadId}
+                            latestRequest={latestRequest}
+                            active={
+                              secondary.selectedMain === "conversation" &&
+                              !covered
                             }
+                            channel={primaryChannel}
+                            session={session}
+                            scope={scope}
+                            extensions={extensions}
+                            openLink={(url, origin) =>
+                              secondary.openConversationLink(
+                                primaryChannel.id,
+                                url,
+                                origin,
+                              )
+                            }
+                            canOpenLink={secondary.canOpenLink}
+                            openThread={(messageId, rootId, intent) =>
+                              secondary.openConversationThread(
+                                primaryChannel.id,
+                                messageId,
+                                rootId,
+                                intent,
+                              )
+                            }
+                            close={() => {}}
                           />
-                          <MenuPopup align="end">
-                            {workspace.actions.map((action) => (
-                              <MenuItem
-                                key={action.label}
-                                onClick={() => action.run()}
-                              >
-                                {action.label}
-                              </MenuItem>
-                            ))}
-                          </MenuPopup>
-                        </MenuRoot>
-                      )}
-                    </>
-                  ),
-                  actions: workspace?.actions,
-                  content: workspace ? (
-                    <WorkspaceRow
-                      aside={workspace.aside}
-                      width={workspace.asideWidth}
-                      open={workspace.asideOpen}
-                      onOpenChange={workspace.onAsideOpenChange}
-                      onFloatingChange={workspace.onAsideFloatingChange}
-                    >
-                      {primaryTab &&
-                      primaryChannel &&
-                      secondary.canOpenConversation(primaryChannel.id) ? (
-                        <ConversationReader
-                          key={JSON.stringify(primaryTarget)}
-                          tab={primaryTab}
-                          intro={workspace.intro}
-                          trailing={workspace.trailing}
-                          subthreadId={primaryTarget?.subthreadId}
-                          latestRequest={latestRequest}
-                          active={
-                            secondary.selectedMain === "conversation" &&
-                            !covered
-                          }
-                          channel={primaryChannel}
-                          session={session}
-                          scope={scope}
-                          extensions={extensions}
-                          openLink={(url, origin) =>
-                            secondary.openConversationLink(
-                              primaryChannel.id,
-                              url,
-                              origin,
-                            )
-                          }
-                          canOpenLink={(target) =>
-                            !!host.panels.resolve(target)
-                          }
-                          openThread={(messageId, rootId, intent) =>
-                            secondary.openConversationThread(
-                              primaryChannel.id,
-                              messageId,
-                              rootId,
-                              intent,
-                            )
-                          }
-                          close={() => {}}
-                        />
-                      ) : (
-                        <p role="status" className={styles.empty}>
-                          This conversation is no longer available.
-                        </p>
-                      )}
-                    </WorkspaceRow>
-                  ) : (
-                    children(open, close, isOpen)
-                  ),
-                },
-                ...secondary.mainItems,
-              ]}
-            />
+                        ) : (
+                          <p role="status" className={styles.empty}>
+                            This conversation is no longer available.
+                          </p>
+                        )}
+                      </WorkspaceRow>
+                    ) : (
+                      children(open, close, isOpen)
+                    ),
+                  },
+                  ...secondary.mainItems,
+                ]}
+              />
+            </Panel>
           </div>
           {secondary.drag.feedback}
           {secondary.hosts}
@@ -629,16 +631,18 @@ export function PageTabs({
           >
             {hasTabs && (
               <div className={styles.retainedPanel}>
-                <PanelWorkspace
-                  drag={secondary.drag.side}
-                  actions={paneToggle(secondary.closePane)}
-                  tabMenu={tabMenu}
-                  value={secondary.selectedTab}
-                  select={secondary.selectPanelTab}
-                  items={secondary.items}
-                  focusOnMount={continuing.current}
-                  adoptSelection={closes}
-                />
+                <Panel as="div" flat joined>
+                  <PanelWorkspace
+                    drag={secondary.drag.side}
+                    actions={paneToggle(secondary.closePane)}
+                    tabMenu={tabMenu}
+                    value={secondary.selectedTab}
+                    select={secondary.selectPanelTab}
+                    items={secondary.items}
+                    focusOnMount={continuing.current}
+                    adoptSelection={closes}
+                  />
+                </Panel>
               </div>
             )}
           </PanelDock>

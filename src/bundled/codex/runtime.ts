@@ -335,6 +335,9 @@ type Lane = {
     signal: AbortSignal;
     restore(): Promise<void>;
     rejectedSpeechClosing?: Promise<void>;
+    /** Set by `end` to the seat's close: typed work queued before it takes
+     * no seat, and a new seat opens after it. */
+    ending?: Promise<void>;
     /** Ends the seat, and tells its owner why. */
     end(error: Error): void;
   };
@@ -503,6 +506,28 @@ const titlePrompt = (text: string) =>
   `Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Write in the user's language. Do not use quotes, markdown, or trailing punctuation. Do not answer the request.\n\nUser prompt:\n${[...text].slice(0, 800).join("")}`;
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
+/** A failed turn's error as Codex reports it on `turn/completed`. */
+type TurnError = { message?: string; codexErrorInfo?: unknown };
+/** A Codex turn that ended failed, keeping Codex's error. */
+class TurnFailed extends Error {
+  constructor(readonly turnError: TurnError) {
+    super(turnError.message ?? "Codex turn failed");
+  }
+}
+/** Whether the provider refused the thread's request itself. Codex resends
+ * the whole thread each turn, so the same history fails the same way and only
+ * a fresh thread recovers. Codex 0.171.0 reports an HTTP 400 with an error
+ * code it doesn't know as `InvalidRequest`, which `protocol/src/error.rs` maps
+ * to `other`, not `badRequest`; until Codex maps it, the provider's
+ * `invalid_request_error` in the message marks it. */
+export function shouldResetCodexThread(turnError: TurnError) {
+  const info = turnError.codexErrorInfo;
+  if (info === "badRequest") return true;
+  return (
+    info === "other" &&
+    (turnError.message ?? "").includes("invalid_request_error")
+  );
+}
 /** Puts back the notes a request took, for a turn that never took it in. */
 function restoreNotes(request: Request) {
   if (request.notes)
@@ -2103,7 +2128,17 @@ export class CodexRuntime {
     );
     seat.signal.throwIfAborted();
     const entry = this.entry(agent.key, reads.scope);
-    const lane = laneFor(entry, key, settings.scope === "community");
+    let lane = laneFor(entry, key, settings.scope === "community");
+    // An ending seat closes after the typed work queued behind it; a rejoin
+    // waits for that instead of being refused.
+    const ending = lane.voice?.ending;
+    if (ending) {
+      await abortable(
+        ending.catch(() => {}),
+        seat.signal,
+      );
+      lane = laneFor(entry, key, settings.scope === "community");
+    }
     if (lane.voice || lane.voiceOpening)
       throw new Error("This conversation already has a voice seat");
     lane.voiceOpening = true;
@@ -2271,7 +2306,10 @@ export class CodexRuntime {
           loaded,
           signal,
           end(error) {
-            void close();
+            this.ending = close();
+            void this.ending.catch((failure) =>
+              console.error("Codex could not close the Huddle seat", failure),
+            );
             seat.ended(error);
           },
           restore: async () => {
@@ -4438,7 +4476,7 @@ export class CodexRuntime {
         ready();
         return;
       }
-      seat = lane.voice;
+      seat = lane.voice?.ending ? undefined : lane.voice;
       // A seat keeps its loaded thread between turns, and the owner can
       // change a section or the session scope meanwhile: its turns get the
       // sections as they are. Its lane fixes its place and folder.
@@ -4767,7 +4805,29 @@ export class CodexRuntime {
       active.finished = true;
       const why = explain?.();
       if (!signal.aborted) {
-        const reason = `Codex could not finish: ${message(error)}.`;
+        const reset =
+          error instanceof TurnFailed &&
+          shouldResetCodexThread(error.turnError);
+        if (reset) {
+          // The next mention starts a new Codex thread, not this refused one.
+          const { [key]: _, ...kept } = entry.saved;
+          entry.saved = kept;
+          await this.storage
+            .set(entry.storageKey, JSON.stringify(kept))
+            .catch((failure) =>
+              console.error("Codex could not forget its thread", failure),
+            );
+          // A seat would keep sending typed work to the refused thread.
+          if (lane.voice && lane.voice.loaded.threadId === active.threadId)
+            lane.voice.end(
+              new Error(
+                "Codex started a fresh session. Join the huddle again to use it.",
+              ),
+            );
+        }
+        const reason = `Codex could not finish: ${message(error)}.${
+          reset ? " Your next mention starts a fresh Codex session." : ""
+        }`;
         await this.publishOwed(active, reason).catch((failure) =>
           console.error("Codex could not publish its failure", failure),
         );
@@ -4866,7 +4926,7 @@ function follow(
           threadId?: string;
           turnId?: string;
           message?: string;
-          turn?: { id: string; status: string; error?: { message: string } };
+          turn?: { id: string; status: string; error?: TurnError };
           item?: Item;
         }
       | undefined;
@@ -4886,7 +4946,7 @@ function follow(
     if (terminalTurn) {
       turn.finished = true;
       if (terminalTurn.status === "failed")
-        fail(new Error(terminalTurn.error?.message ?? "Codex turn failed"));
+        fail(new TurnFailed(terminalTurn.error ?? {}));
       else finish(terminalTurn.status);
     }
   });

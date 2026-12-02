@@ -1,4 +1,9 @@
 import { workspaceSectionOrder } from "../../features/relay/sidebar-preferences";
+import {
+  unreadsFirst,
+  useSidebarUnreadsFirst,
+  useWaitingChannels,
+} from "./SidebarUnreadsFirst";
 import { FadingLabel } from "./FadingLabel";
 import { ChannelSidebarRows } from "../../features/channel-navigation/ChannelSidebarRows";
 import { createPortal } from "react-dom";
@@ -132,8 +137,11 @@ export function SoloWorkspaces({
   sidebarRows = emptyRows,
   compose,
   workspaceComposition,
+  open,
 }: {
   compose?: ComposeWorkspaces | undefined;
+  /** The open chat keeps its unreads-first place until you leave it. */
+  open?: string | undefined;
   workspaceComposition?: WorkspaceSidebarComposition | undefined;
   drafts?: readonly {
     id: string;
@@ -222,8 +230,6 @@ export function SoloWorkspaces({
   const [sharing, setSharing] = useState<{
     id: string;
     visit: AbortSignal | undefined;
-    /** The shared mark that opened it; menu launches return to the row. */
-    trigger?: HTMLElement;
   }>();
   const sharingChannel = channels.channels.find(
     (channel) => channel.id === sharing?.id,
@@ -319,19 +325,36 @@ export function SoloWorkspaces({
     );
     void preferences.reorderSections(`group:${id}`, reordered).catch(() => {});
   };
+  const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
+  const waiting = useWaitingChannels(
+    session.unread,
+    snapshot.data?.muted,
+    open,
+  );
   const assigned = snapshot.data?.assignments ?? {};
   const assignmentFor = (item: ChatListItem) =>
     dormantAssignments?.has(item.id) ? undefined : assigned[item.id];
   const ids = new Set(groups.map((group) => group.id));
+  // Chats that wait on you lead a workspace that shows unreads first.
+  const ordered = (id: string, rows: readonly ChatListItem[]) =>
+    showsUnreadsFirst(workspaceSectionKey(id))
+      ? unreadsFirst(rows, waiting, (item) => item.id)
+      : rows;
   const projects = [
     ...groups.map((group) => ({
       ...group,
-      rows: chats.filter((item) => assignmentFor(item) === group.id),
+      rows: ordered(
+        group.id,
+        chats.filter((item) => assignmentFor(item) === group.id),
+      ),
     })),
     {
       id: "",
       name: "Chats",
-      rows: chats.filter((item) => !ids.has(assignmentFor(item) ?? "")),
+      rows: ordered(
+        "",
+        chats.filter((item) => !ids.has(assignmentFor(item) ?? "")),
+      ),
     },
   ].filter(
     (project) =>
@@ -507,12 +530,7 @@ export function SoloWorkspaces({
     !renaming && deleting !== projectId && canEditLifetime(session, channel);
   // Rows find their actions here when used, so their props stay stable.
   const actions: ChatEntryActions = {
-    share: (id, trigger) =>
-      setSharing({
-        id,
-        visit: currentVisit(),
-        ...(trigger ? { trigger } : {}),
-      }),
+    share: (id) => setSharing({ id, visit: currentVisit() }),
     convert: (id) => setConverting({ id, visit: currentVisit() }),
     move,
     newWorkspace: (id) => setCreatingFor(chats.find((item) => item.id === id)),
@@ -578,6 +596,7 @@ export function SoloWorkspaces({
         }
         key={project.id}
         className={`${styles.project} ${channelStyles.channelSection}`}
+        data-sidebar-card=""
         data-project={project.id ? "" : undefined}
         open={!collapsed.includes(project.id) || renamingProject === project.id}
         onOpenChange={(open) =>
@@ -965,9 +984,9 @@ export function SoloWorkspaces({
               );
               return (
                 project && (
-                  <div className={channelStyles.channelDragOverlay}>
+                  <span className={channelStyles.sectionTitle}>
                     {project.name}
-                  </div>
+                  </span>
                 )
               );
             }
@@ -1048,14 +1067,11 @@ export function SoloWorkspaces({
           navigator={navigationController}
           signal={sharing.visit}
           trigger={{
-            // Read on close: the mark is gone once the chat stops being shared.
+            // Read on close: focus returns to the row's current button.
             get current() {
-              return sharing.trigger?.isConnected &&
-                !sharing.trigger.closest("[inert]")
-                ? sharing.trigger
-                : document.querySelector<HTMLElement>(
-                    `[data-solo-menu-id="${sharing.id}"]:not([inert] *) button`,
-                  );
+              return document.querySelector<HTMLElement>(
+                `[data-solo-menu-id="${sharing.id}"]:not([inert] *) button`,
+              );
             },
           }}
           close={() => setSharing(undefined)}
@@ -1170,7 +1186,7 @@ const DROP = "project:";
 
 /** A listed chat's actions, read when used so a row's props stay stable. */
 type ChatEntryActions = {
-  share(id: string, trigger?: HTMLElement): void;
+  share(id: string): void;
   convert(id: string): void;
   move(id: string, projectId?: string): void;
   newWorkspace(id: string): void;
@@ -1225,13 +1241,7 @@ const SoloChatEntry = memo(function SoloChatEntry({
     <ChatActionsMenu
       id={id}
       title={title}
-      indicator={
-        <ChatSharedMark
-          session={session}
-          channel={channel}
-          onOpen={(trigger) => actions.current.share(id, trigger)}
-        />
-      }
+      indicator={<ChatSharedMark session={session} channel={channel} />}
       className={styles.organizedRow}
       content={
         channel && (

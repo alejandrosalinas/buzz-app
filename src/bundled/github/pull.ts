@@ -1,6 +1,6 @@
 // A pull request as one checklist, read and changed through `gh`: the state
-// someone needs to decide whether to merge, without the comments and logs
-// their agents read for them.
+// someone needs to decide whether to merge. Its conversation is read apart,
+// in pull-timeline.ts.
 import {
   summarizeRollup,
   type CheckSummary,

@@ -478,6 +478,7 @@ function setup(
       (_pubkey: string): ReturnType<Agents["memberships"]> => [],
     ),
     forget: vi.fn(),
+    removeFromBuzz: vi.fn(),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),
     leave: vi.fn(),
@@ -740,6 +741,7 @@ it("opens memory Buzz links in their community and rejects a retired page's call
       scope: { viewer, communityOrigin: "https://relay.example" },
       channelId,
       messageId,
+      messageLink: true,
     });
     entryId = "another-page";
     await user.click(link);
@@ -3798,7 +3800,7 @@ it.each([
     );
     expect(agents.forget).toHaveBeenCalledWith(away);
     expect(agents.remove).not.toHaveBeenCalled();
-    expect(!!within(dialog).queryByText("Delete again to finish here.")).toBe(
+    expect(!!within(dialog).queryByText("Try deleting again to finish.")).toBe(
       again,
     );
   },

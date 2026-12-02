@@ -426,7 +426,7 @@ test("Bestie main and thread messages open the shared forwarding dialog", async 
 test.describe("Inline", () => {
   test.use({ threadPlacement: "inline" });
 
-  test("Bestie opens threads and details over its composer, which stays in reach", async ({
+  test("Bestie opens threads over its composer and expands details in place", async ({
     page,
   }) => {
     await page.goto("/tests/fixtures/bestie-conversation.html?details");
@@ -488,17 +488,19 @@ test.describe("Inline", () => {
     await page.evaluate(() => window.bestieFixture.back());
     await expect(thread).toHaveCount(0);
 
-    await page
+    // Details expand in place, with no sheet over the composer.
+    const findings = page
       .locator("[data-message-id]")
-      .filter({ hasText: "Findings brief" })
+      .filter({ hasText: "Findings brief" });
+    await findings
       .getByRole("button", { name: "Show more", exact: true })
       .click();
-    const details = sheets.filter({ hasNot: threadHeading });
-    await expect(details).toBeVisible();
-    await expect(details).toContainText("More of the findings follow.");
+    await expect(
+      findings.getByRole("button", { name: "Show less", exact: true }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(sheets.filter({ hasNot: threadHeading })).toHaveCount(0);
     await composer.click();
     await composer.pressSequentially("Answering while reading");
     await expect(composer).toHaveText("Answering while reading");
-    await expect(details).toBeVisible();
   });
 });

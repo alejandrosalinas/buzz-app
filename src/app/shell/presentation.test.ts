@@ -9,7 +9,7 @@ import {
 } from "../../shared/design-system/icons/index";
 import {
   navigationOwner,
-  pagePlacement,
+  listsInSidebar,
   orderPages,
   pagePresentation,
 } from "./presentation";
@@ -138,15 +138,15 @@ describe("page mark precedence", () => {
 });
 
 test.each([undefined, "toolbar"] as const)(
-  "bundled Messages uses host placement regardless of registered %s placement",
+  "bundled Messages is the sidebar, not a row in it, regardless of registered %s placement",
   (placement) => {
     expect(
-      pagePlacement({
+      listsInSidebar({
         ...messages,
         primary: true,
         ...(placement ? { placement } : {}),
       }),
-    ).toBe("dock");
+    ).toBe(false);
   },
 );
 
@@ -154,31 +154,29 @@ test.each([undefined, "dock"] as const)(
   "bundled Activity is a Messages sidebar row regardless of registered %s placement",
   (placement) => {
     expect(
-      pagePlacement({
+      listsInSidebar({
         ...inbox,
         primary: true,
         ...(placement ? { placement } : {}),
       }),
-    ).toBe("sidebar");
+    ).toBe(true);
   },
 );
 
-test.each([
-  [undefined, "sidebar"],
-  ["sidebar", "sidebar"],
-  ["dock", "dock"],
-  // Pre-dock names stay accepted and resolve to the dock.
-  ["topbar", "dock"],
-  ["toolbar", "dock"],
-] as const)("a plugin's %s placement resolves to %s", (placement, expected) => {
-  expect(
-    pagePlacement({
-      ...page("example.plugin/main", "Plugin"),
-      primary: true,
-      ...(placement ? { placement } : {}),
-    }),
-  ).toBe(expected);
-});
+// There is no separate dock: every requested placement lists the app in the
+// Messages sidebar's Plugins card.
+test.each([undefined, "sidebar", "dock", "topbar", "toolbar"] as const)(
+  "a plugin's %s placement lists it in the sidebar",
+  (placement) => {
+    expect(
+      listsInSidebar({
+        ...page("example.plugin/main", "Plugin"),
+        primary: true,
+        ...(placement ? { placement } : {}),
+      }),
+    ).toBe(true);
+  },
+);
 
 describe("navigation owner", () => {
   const primary = (
@@ -203,9 +201,9 @@ describe("navigation owner", () => {
     ["example.sidebar/main", messages.key],
     ["example.listed/main", messages.key],
     ["example.own-sidebar/main", messages.key],
-    // External dock apps own themselves.
-    ["example.header/main", "example.header/main"],
-    ["example.tools/main", "example.tools/main"],
+    // Apps that asked for the retired dock are listed there too.
+    ["example.header/main", messages.key],
+    ["example.tools/main", messages.key],
     // Destinations without a navigation entry select nothing in the dock.
     ["example.linked/main", "example.linked/main"],
     ["settings", "settings"],
@@ -229,7 +227,7 @@ test("unlisted conversation pages keep Messages without adding a navigation row"
     primary: false,
     conversationNavigation: true,
   };
-  expect(pagePlacement(taskPage)).toBeUndefined();
+  expect(listsInSidebar(taskPage)).toBe(false);
   expect(
     navigationOwner([{ ...messages, primary: true }, taskPage], taskPage.key),
   ).toBe(messages.key);

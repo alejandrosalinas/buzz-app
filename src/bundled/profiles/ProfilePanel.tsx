@@ -671,7 +671,7 @@ function ProfileDetails({
     >
       <div className={styles.profileContents}>
         <div className={`${hero.hero} ${hero.panelHero} ${styles.hero}`}>
-          <ProfileBackdrop src={picture} />
+          <ProfileBackdrop src={picture} panelArtwork />
           <div className={styles.portrait}>
             <AgentAvatar
               session={session}

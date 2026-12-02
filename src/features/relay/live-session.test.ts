@@ -692,9 +692,11 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
   // Live replay covers minutes. The head alone would leave the loaded rows on
   // screen with a silent gap before it; each page merges as it lands.
   const h = reconnectHarness();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
   try {
+    const bob = keypair();
     const seen = message(h.alice, "c", "seen", 10),
-      between = message(h.alice, "c", "between", 20),
+      between = message(bob, "c", "between", 20),
       missed = message(h.alice, "c", "missed", 30),
       old = message(h.alice, "c", "old", 5);
     await h.reconnect(seen);
@@ -709,6 +711,12 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
     older.respond(h.page(h.cursor(missed), [between, seen], seen));
     await flush();
     expect(h.rows()).toEqual([seen.id, between.id, missed.id]);
+    expect(h.queries.flat()).toContainEqual(
+      expect.objectContaining({
+        kinds: [0],
+        authors: expect.arrayContaining([bob.pubkey]),
+      }),
+    );
     expect(h.window()).toMatchObject({
       status: "ready",
       freshness: "verified",
@@ -725,6 +733,7 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
     expect(h.rows()).toEqual([seen.id, between.id, missed.id]);
   } finally {
     h.owner.dispose();
+    random.mockRestore();
   }
 });
 

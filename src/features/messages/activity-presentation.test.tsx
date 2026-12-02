@@ -15,6 +15,45 @@ import { agent, entry, fixture, root } from "./typing-indicator-testing";
 
 afterEach(cleanup);
 
+it("presents nothing until a row belongs to an agent, then follows it", () => {
+  const human = (id: string, authorId: string, createdAt: number) =>
+    ({
+      id,
+      channelId: "channel",
+      authorId,
+      audience: "everyone",
+      content: id,
+      createdAt,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+    }) as unknown as ChannelMessage;
+  const request = human("request", "person", 1);
+  const reply = human("reply", agent, 2);
+  const none = activityPresentation([request], undefined, new Set([agent]));
+  expect(none.groups).toEqual([]);
+  expect(none.representedAgents.size + none.byRow.size).toBe(0);
+
+  const answered = activityPresentation(
+    [request, reply],
+    undefined,
+    new Set([agent]),
+  );
+  expect([...answered.representedAgents.values()]).toEqual([[agent]]);
+  expect([...answered.repliedAgents.values()]).toEqual([[agent]]);
+
+  const update = {
+    ...reply,
+    id: "update",
+    audience: "agents",
+  } as ChannelMessage;
+  const working = activityPresentation([request, update], undefined, undefined);
+  expect(working.groups.map((group) => group.ids)).toEqual([["update"]]);
+  expect(working.byRow.get("update")?.container).toBe("standalone");
+});
+
 it("keeps row activity props identical while each projection's values are equal", () => {
   const { result } = renderHook(() => useStableRowActivity());
   const row = (active: boolean): ActivityRowPresentation => ({
@@ -100,6 +139,34 @@ it("re-renders a live-agents host only when its working agents change", () => {
   live.update([], { trimmed: 1 });
   expect(renders).toBe(idle);
   live.update([entry()]);
+  expect(result.current).toEqual([agent]);
+});
+
+it("hides channel-level work that belongs to a thread once its root has replies", () => {
+  const live = fixture();
+  let rows: readonly { id: string; replyCount: number }[] = [
+    { id: root, replyCount: 0 },
+  ];
+  Object.assign(live.session.channels, { window: () => ({ rows }) });
+  const { result } = renderHook(() =>
+    useLiveConversationAgents(live.session, "channel", undefined, false),
+  );
+  const local = {
+    agent,
+    scope: "scope",
+    channelId: "channel",
+    messageId: "request",
+    threadRootId: root,
+    startedAt: 1,
+    state: "working" as const,
+  };
+  live.update([], { local: [local] });
+  expect(result.current).toEqual([agent]);
+  rows = [{ id: root, replyCount: 1 }];
+  live.update([], { local: [local] });
+  expect(result.current).toEqual([]);
+  rows = [{ id: root, replyCount: 0 }];
+  live.update([], { local: [local] });
   expect(result.current).toEqual([agent]);
 });
 

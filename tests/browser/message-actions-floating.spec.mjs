@@ -218,6 +218,75 @@ for (const own of [true, false]) {
   });
 }
 
+// Browser-only: whether a bubble's top has scrolled past the history's edge is
+// measured layout, and the reveal races the toolbar's next positioning frame.
+test("a bubble scrolled past the top edge stays unhighlighted while the page changes", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const event = app.append(
+    "primary",
+    "alpha",
+    `Long received message\n\n${"Another paragraph of it.\n\n".repeat(40)}`,
+    true,
+    false,
+  );
+  const row = page.locator(
+    `[data-channel-timeline] [data-message-id="${event.id}"]`,
+  );
+  const actions = actionsFor(row);
+  await expect(row).toBeVisible();
+  await settle(page);
+  const point = await row.evaluate((node) => {
+    const scroller = node.closest("[data-message-scroller]");
+    const bubble = node.querySelector("[data-message-action-anchor]");
+    scroller.scrollTop +=
+      bubble.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top +
+      40;
+    const rect = bubble.getBoundingClientRect();
+    return {
+      x: rect.left + 24,
+      y: scroller.getBoundingClientRect().top + 60,
+    };
+  });
+  await settle(page);
+  await page.mouse.move(point.x, point.y);
+  await hidden(actions);
+  const reveals = await row.evaluate(async (node) => {
+    const message = node.querySelector("[data-layout]");
+    let count = 0;
+    const observer = new MutationObserver(() => {
+      if (message.hasAttribute("data-actions-revealed")) count++;
+    });
+    observer.observe(message, {
+      attributes: true,
+      attributeFilter: ["data-actions-revealed"],
+    });
+    for (let edit = 0; edit < 10; edit++) {
+      const node = document.body.appendChild(document.createElement("span"));
+      await new Promise(requestAnimationFrame);
+      node.remove();
+      await new Promise(requestAnimationFrame);
+    }
+    observer.disconnect();
+    return count;
+  });
+  expect(reveals).toBe(0);
+  await row.evaluate((node) => {
+    const scroller = node.closest("[data-message-scroller]");
+    scroller.scrollTop -= 80;
+  });
+  await settle(page);
+  await page.mouse.move(point.x, point.y + 1);
+  await shown(actions);
+  await expect(row.locator("[data-layout]")).toHaveAttribute(
+    "data-actions-revealed",
+    "",
+  );
+});
+
 // Browser-only: caption and attachment content share one raised action position
 // while retaining native hit testing and an uninterrupted pointer path.
 // A first-of-group received message's name opens the sender's profile, so the

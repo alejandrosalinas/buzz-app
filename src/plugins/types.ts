@@ -57,7 +57,10 @@ export type ManagedUrlEntry = ManagedModes & {
   sha256: string;
   state: ManagedState;
 };
-export type ManagedEntry = ManagedGitEntry | ManagedUrlEntry;
+export type ManagedEntry = (ManagedGitEntry | ManagedUrlEntry) & {
+  /** Policy modes before unsigned automatic entries are reduced to review. */
+  declared?: ManagedModes;
+};
 export type ManagedPlugins =
   | { status: "invalid"; path: string; reason: string }
   /** The build's packaged policy has not been fetched yet. */

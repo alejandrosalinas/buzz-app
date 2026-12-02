@@ -173,6 +173,7 @@ import { normalizeName } from "../search/person-match";
 import { ComposerAccessories } from "../conversation/ComposerAccessories";
 import { ComposerTools } from "../conversation/ComposerTools";
 import { ComposerLinkDialog } from "./ComposerLinkDialog";
+import { ComposerLinkMenu } from "./ComposerLinkMenu";
 import { ComposerFormattingTools } from "./ComposerFormattingTools";
 import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { AgentsContext, useSessionState } from "../agents/react";
@@ -4401,7 +4402,24 @@ function Composer({
                 }}
               />
             )}
-            <div className={styles.composerInput}>
+            <ComposerLinkMenu
+              active={presented}
+              editor={input}
+              className={styles.composerInput}
+              panels={extensions?.linkPanels}
+              canOpenLink={canOpenLink}
+              onOpenLink={
+                onOpenLink && threadRootId
+                  ? (target) =>
+                      onOpenLink(target, {
+                        rootId: sourceRootId ?? threadRootId,
+                        ...(composerView && {
+                          view: { rootId: composerView.rootId },
+                        }),
+                      })
+                  : onOpenLink
+              }
+            >
               <RichComposerInput
                 isEmptyForShortcuts={isEmptyForShortcuts}
                 ref={input}
@@ -4565,9 +4583,10 @@ function Composer({
                     }
                     return;
                   }
-                  // With ⌘/Ctrl+Enter chosen, plain Enter falls through to the editor's line break.
+                  // ⌘/Ctrl+Enter sends in either mode, even inside a list where
+                  // Enter adds an item. With it chosen, plain Enter falls through
+                  // to the editor's line break.
                   if (
-                    sendWithModEnter &&
                     matches(
                       [{ key: "Enter", mod: true }],
                       event.nativeEvent,
@@ -4612,7 +4631,7 @@ function Composer({
                   <ChannelIcon className={channelIconClass(ChannelIcon)} />
                 </span>
               )}
-            </div>
+            </ComposerLinkMenu>
           </div>
           {!editing.target &&
             threadRootId &&

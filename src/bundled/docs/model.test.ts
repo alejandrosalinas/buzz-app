@@ -639,7 +639,7 @@ it("offers the Docs guide without a connected workspace or relay calls", async (
   const query = vi.spyOn(client, "query");
   const publish = vi.spyOn(client, "publish");
   const guide = await help.call(client, {}, {});
-  expect(guide).toContain("buzz://plugin?id=com.squareup.docs");
+  expect(guide).toContain("buzz://plugin?id=buzz.docs");
   expect(guide).toContain("doc_get");
   expect(guide).toContain("doc_set");
   expect(guide).toContain("revision");
@@ -666,7 +666,16 @@ it("rejects foreign-community and malformed doc links before querying", async ()
   if (!channel) throw new Error("Missing channel");
   delete channel.roles[client.pubkey];
   await expect(
-    get.call(client, {}, { url: docUrl(original, f.origin) }),
+    get.call(
+      client,
+      {},
+      {
+        url: docUrl(original, f.origin).replace(
+          "id=buzz.docs",
+          "id=com.squareup.docs",
+        ),
+      },
+    ),
   ).rejects.toThrow(/unavailable/);
 });
 
@@ -757,7 +766,7 @@ it("uses stable, community-bound doc links across chat and OS ingress", () => {
   });
   expect(target).toMatchObject({
     kind: "plugin",
-    pluginId: "com.squareup.docs",
+    pluginId: "buzz.docs",
     pageId: "docs",
     params: {
       id: doc.id,
@@ -768,6 +777,24 @@ it("uses stable, community-bound doc links across chat and OS ingress", () => {
   });
   expect(deepLinkStep(url, { viewer, selected: origin })).toEqual({
     open: target,
+  });
+
+  const old = url.replace("id=buzz.docs", "id=com.squareup.docs");
+  expect(parseDocUrl(old)).toEqual(parseDocUrl(url));
+  expect(buzzLinkTarget(old, { viewer, communityOrigin: origin })).toEqual(
+    target,
+  );
+  expect(deepLinkStep(old, { viewer, selected: origin })).toEqual({
+    open: target,
+  });
+
+  const marketplace = `buzz://plugin?id=com.squareup.docs&page=docs&route.d=${doc.id}`;
+  expect(parseDocUrl(marketplace)).toBeUndefined();
+  expect(
+    buzzLinkTarget(marketplace, { viewer, communityOrigin: origin }),
+  ).toMatchObject({
+    pluginId: "com.squareup.docs",
+    params: { d: doc.id },
   });
   expect(parseDocUrl(`${url}&id=${doc.id}`)).toBeUndefined();
   expect(

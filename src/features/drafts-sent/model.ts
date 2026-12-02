@@ -8,6 +8,8 @@ export type Entry = {
   channelId: string;
   threadRootId?: string;
   subthreadId?: string;
+  /** A new direct message's draft: who it is to, with no channel yet. */
+  recipients?: readonly string[];
   text: string;
   /** Sent: relay time. Draft: when this device last saw it change. */
   createdAt?: number;

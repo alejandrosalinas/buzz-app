@@ -28,6 +28,8 @@ import { parseBuzzLink } from "../navigation/buzz-links";
 import styles from "./Messages.module.css";
 import { LinkLabel } from "../../bundled/links/InlineLink";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { plainText } from "../notifications/content";
+import { detailsBrief } from "../relay/audience";
 import { serializeSelection } from "./selection-copy";
 import { buzzCopyDocument } from "./composer-clipboard";
 import { projectComposerDocument } from "./composer-document";
@@ -51,6 +53,19 @@ vi.mock("react-markdown", async (importOriginal) => {
       markdownRenders();
       return actual.default(properties);
     },
+  };
+});
+
+const fromMarkdownCalls = vi.hoisted(() => vi.fn());
+vi.mock("mdast-util-from-markdown", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("mdast-util-from-markdown")>();
+  return {
+    ...actual,
+    fromMarkdown: ((...args: Parameters<typeof actual.fromMarkdown>) => {
+      fromMarkdownCalls();
+      return actual.fromMarkdown(...args);
+    }) as typeof actual.fromMarkdown,
   };
 });
 
@@ -595,6 +610,27 @@ describe("Markdown profile mentions", () => {
       />,
     );
     expect(bound()).toEqual(["Reader Updated"]);
+    // A handle's check completing rebinds it ahead of a namesake.
+    const holder = (status: "cached" | "checked") =>
+      new Map([
+        [
+          mic,
+          {
+            name: "Mic",
+            verified: { displayName: "Mic", username: "asmith", status },
+          } as Profile,
+        ],
+        [smith, { name: "asmith" } as Profile],
+      ]);
+    const handle = props("@asmith please look", {
+      participantProfiles: holder("cached"),
+    });
+    view.rerender(<MessageMarkdown {...handle} />);
+    expect(bound()).toEqual([]);
+    view.rerender(
+      <MessageMarkdown {...handle} participantProfiles={holder("checked")} />,
+    );
+    expect(bound()).toEqual(["asmith"]);
   });
 
   it("binds exact signed names longest-first through surrounding emphasis", () => {
@@ -835,6 +871,172 @@ describe("Markdown profile mentions", () => {
     mounted.unmount();
     names.dispose();
     owned.dispose();
+  });
+
+  it("shows a tagged verified handle as written and opens its holder's profile", () => {
+    const owned = createRelaySession(null);
+    const session = owned.session;
+    const names = bindNames(
+      {
+        profiles: session.profiles,
+        agentLibrary: {
+          snapshot: () => ({
+            status: "ready",
+            definitions: [],
+            identities: [
+              { id: "alice", pubkey: smith, name: "Alice Canonical" },
+            ],
+          }),
+          subscribe: () => () => {},
+          refresh: async () => {},
+          retain: () => () => {},
+        },
+      },
+      { snapshot: () => [createAgentDirectory()], subscribe: () => () => {} },
+    );
+    const open = vi.fn(() => true);
+    const mounted = renderDom(
+      <MessageMarkdown
+        {...props("@asmith please look", {
+          session: { ...session, names },
+          onOpenLink: open,
+          patch: { mentions: [smith] },
+          participantProfiles: new Map([
+            [
+              smith,
+              {
+                name: "Alice Canonical",
+                verified: {
+                  displayName: "Alice Canonical",
+                  username: "asmith",
+                  status: "checked",
+                },
+              } as Profile,
+            ],
+            // Untagged, so its display name claims nothing.
+            [mic, { name: "asmith" }],
+          ]),
+        })}
+      />,
+    );
+    const button = mounted.getByRole("button", { name: "View asmith profile" });
+    expect(mounted.getAllByRole("button")).toHaveLength(1);
+    expect(button.textContent).toBe("asmith");
+    fireEvent.click(button);
+    expect(open).toHaveBeenCalledWith(profileTarget(smith));
+    // A link or a qualified span keeps the name that tells people apart.
+    mounted.rerender(
+      <MessageMarkdown
+        {...props(`[@asmith](${profileTarget(smith)}) and @asmith (${smith})`, {
+          session: { ...session, names },
+          onOpenLink: open,
+          patch: { mentions: [smith] },
+          participantProfiles: new Map([
+            [
+              smith,
+              {
+                name: "Alice Canonical",
+                verified: {
+                  displayName: "Alice Canonical",
+                  username: "asmith",
+                  status: "checked",
+                },
+              } as Profile,
+            ],
+          ]),
+        })}
+      />,
+    );
+    expect(
+      mounted.getAllByRole("button").map((control) => control.textContent),
+    ).toEqual(["Alice Canonical", "Alice Canonical"]);
+    // A handle someone else known also holds reads as the resolved name.
+    mounted.rerender(
+      <MessageMarkdown
+        {...props("@asmith please look", {
+          session: { ...session, names },
+          onOpenLink: open,
+          patch: { mentions: [smith] },
+          participantProfiles: new Map([
+            [
+              smith,
+              {
+                name: "Alice Canonical",
+                verified: {
+                  displayName: "Alice Canonical",
+                  username: "asmith",
+                  status: "checked",
+                },
+              } as Profile,
+            ],
+            [
+              mic,
+              {
+                name: "Another Smith",
+                verified: {
+                  displayName: "Another Smith",
+                  username: "asmith",
+                  status: "checked",
+                },
+              } as Profile,
+            ],
+          ]),
+        })}
+      />,
+    );
+    expect(
+      mounted.getAllByRole("button").map((control) => control.textContent),
+    ).toEqual(["Alice Canonical"]);
+    // A forwarded copy's handle is the forwarder's claim: the key's own
+    // resolved name labels it, with or without a profile here.
+    const forwarded = (participantProfiles: Map<string, Profile>) =>
+      mounted.rerender(
+        <MessageMarkdown
+          {...props("@asmith please look", {
+            session: { ...session, names },
+            onOpenLink: open,
+            patch: {
+              mentions: [],
+              mentionReferences: [smith],
+              mentionLabels: [
+                { id: smith, names: ["asmith"], handle: "asmith" },
+              ],
+            },
+            participantProfiles,
+          })}
+        />,
+      );
+    const chips = () =>
+      mounted.getAllByRole("button").map((control) => control.textContent);
+    forwarded(new Map());
+    expect(chips()).toEqual(["Alice Canonical"]);
+    forwarded(new Map([[smith, { name: "Alice Canonical" } as Profile]]));
+    expect(chips()).toEqual(["Alice Canonical"]);
+    fireEvent.click(mounted.getByRole("button"));
+    expect(open).toHaveBeenLastCalledWith(profileTarget(smith));
+    mounted.unmount();
+    names.dispose();
+    owned.dispose();
+  });
+
+  it("labels a handle only cached here by the person's name, not the handle", () => {
+    const html = render("@asmith please look", {
+      patch: { mentions: [smith] },
+      participantProfiles: new Map([
+        [
+          smith,
+          {
+            name: "Alice Canonical",
+            verified: {
+              displayName: "Alice Canonical",
+              username: "asmith",
+              status: "cached",
+            },
+          } as Profile,
+        ],
+      ]),
+    });
+    expect(html).toContain('data-mention-name="Alice Canonical"');
   });
 
   it("preserves authored punctuation markers without creating extra profile controls", () => {
@@ -1729,4 +1931,316 @@ it("renders frozen forwarded mention labels without source profiles or notificat
   expect(html).not.toContain("<em>");
   expect(html).not.toContain(`(${other})`);
   expect(html).toContain("data-mention-kind");
+  // A handle the forward claims for a key nobody here verified reads as the
+  // key, not as the claim.
+  const claimed = render("@victim", {
+    participantProfiles: new Map(),
+    patch: {
+      mentions: [],
+      mentionReferences: [other],
+      mentionLabels: [{ id: other, names: ["victim"], handle: "victim" }],
+    },
+  });
+  expect(claimed).toContain(`data-mention-name="${other.slice(0, 10)}"`);
+  expect(claimed).not.toContain("victim");
+});
+
+it("falls back to plain text without styles.text wrapper when GFM depth exceeds MAX_MARKDOWN_DEPTH", () => {
+  // Alternating ~ / ~~ nests GFM strikethrough 120 levels deep at CommonMark depth 2.
+  let open = "";
+  let close = "";
+  for (let i = 0; i < 120; i++) {
+    const mark = i % 2 === 0 ? "~" : "~~";
+    open += `${mark}x `;
+    close = ` x${mark}${close}`;
+  }
+  const nestedTildes = `${open}core${close}`;
+
+  const cases = [
+    `${">".repeat(98)}https://example.com/depth98`,
+    `${"> ".repeat(98)}www.example.com`,
+    `${"> ".repeat(98)}~~a~~ @x`,
+    `${">".repeat(97)}| a |\n${">".repeat(97)}| - |\n${">".repeat(97)}| 1 |`,
+    `${">".repeat(98)}~~visible~~`,
+    `${">".repeat(99)}a`,
+    `[^1]:\n    ${"> ".repeat(99)}nested-footnote`,
+    nestedTildes,
+  ];
+  for (const content of cases) {
+    const cold = render(content);
+    expect(cold).toMatch(new RegExp(`^<div class="${styles.plainText}">`));
+    expect(cold).not.toContain(styles.text);
+    expect(cold.length).toBeGreaterThan(content.length);
+
+    // Warming preparedBodies / gfmCache via plainText + detailsBrief must yield the same fallback.
+    const warmedContent = `${content} warmed`;
+    plainText(warmedContent);
+    detailsBrief(warmedContent);
+    const warmed = render(warmedContent, { edited: true });
+    expect(warmed).toMatch(new RegExp(`^<div class="${styles.plainText}">`));
+    expect(warmed).not.toContain(styles.text);
+    expect(warmed).toContain("warmed");
+    expect(warmed).toContain("(edited)");
+  }
+});
+
+it("masks authored spoilers in the GFM-too-deep plain fallback so rows agree with previews", () => {
+  let open = "";
+  let close = "";
+  for (let i = 0; i < 120; i++) {
+    const mark = i % 2 === 0 ? "~" : "~~";
+    open += `${mark}x `;
+    close = ` x${mark}${close}`;
+  }
+  const nestedTildes = `${open}core${close}`;
+
+  const spoilerCases = [
+    `${">".repeat(98)}www.example.com ||secret||`,
+    `${">".repeat(98)}~~v~~ ||secret||`,
+    `||secret|| ${nestedTildes}`,
+    `${nestedTildes} ||secret||`,
+    `${"*a ~~a _a ~a ".repeat(30)}core${" a~ a_ a~~ a*".repeat(30)} ||secret||`,
+    `Before ||secret||\n\n${">".repeat(98)}www.example.com`,
+  ];
+  for (const content of spoilerCases) {
+    // Exercise both cold render and repeated render after plainText/detailsBrief warming (cached null).
+    for (const variant of [content, `${content} `]) {
+      if (variant.endsWith(" ")) {
+        plainText(variant);
+        detailsBrief(variant);
+      }
+      const view = renderDom(<MessageMarkdown {...props(variant)} />);
+      expect(view.container.firstElementChild?.className).toBe(
+        styles.plainText,
+      );
+      expect(view.container.querySelector(`.${styles.text}`)).toBeNull();
+      const reveal = view.getByRole("button", { name: "Reveal spoiler" });
+      const hidden = view.container.querySelector("[inert]");
+      expect(hidden).toHaveTextContent("secret");
+      expect(hidden).toHaveAttribute("aria-hidden", "true");
+      const preview = plainText(variant, { limit: 4_000 });
+      expect(preview).toContain("[Spoiler]");
+      expect(preview).not.toContain("secret");
+      fireEvent.click(reveal);
+      expect(
+        view.getByRole("button", { name: "Hide spoiler" }),
+      ).toHaveAttribute("aria-expanded", "true");
+      view.unmount();
+    }
+  }
+
+  // Non-interactive previews keep fallback spoilers inert with no button,
+  // and literal/empty/unpaired delimiters stay unmasked while paired ones mask.
+  const edgeContent = `\`||code||\` |||| ||unclosed\n\n||secret||\n\n${">".repeat(98)}www.example.com`;
+  const nonInteractive = render(edgeContent, { interactive: false });
+  expect(nonInteractive).not.toContain("<button");
+  expect(nonInteractive).toContain("`||code||`");
+  expect(nonInteractive).toContain("||||");
+  expect(nonInteractive).toContain("||unclosed");
+  expect(nonInteractive).toContain('data-spoiler=""');
+  expect(nonInteractive).toContain("inert");
+
+  // Editing resets revealed state on fallback spoilers.
+  const first = `Before ||secret-one||\n\n${">".repeat(98)}www.example.com`;
+  const edited = `Before ||secret-two||\n\n${">".repeat(98)}www.example.com`;
+  const view = renderDom(<MessageMarkdown {...props(first)} />);
+  fireEvent.click(view.getByRole("button", { name: "Reveal spoiler" }));
+  expect(
+    view.getByRole("button", { name: "Hide spoiler" }),
+  ).toBeInTheDocument();
+  view.rerender(<MessageMarkdown {...props(edited, { edited: true })} />);
+  expect(
+    view.getByRole("button", { name: "Reveal spoiler" }),
+  ).toBeInTheDocument();
+  expect(view.container.querySelector("[inert]")).toHaveTextContent(
+    "secret-two",
+  );
+  expect(view.container.textContent).toContain("(edited)");
+  view.unmount();
+
+  // Block boundaries and nested inline nodes pair per CommonMark parent node,
+  // matching remarkSpoilers and previews rather than flat source order.
+  const deepTail = `\n\n${nestedTildes}`;
+  for (const body of [
+    `# h ||aaa\nbbb|| ccc ||ddd||${deepTail}`,
+    `- ||aaa\n- bbb|| ccc ||ddd||${deepTail}`,
+    `> ||aaa\n- bbb|| ccc ||ddd||${deepTail}`,
+  ]) {
+    const blockView = renderDom(<MessageMarkdown {...props(body)} />);
+    const hiddenSpans = [
+      ...blockView.container.querySelectorAll("[inert]"),
+    ].map((node) => node.textContent);
+    expect(hiddenSpans).toEqual([" ccc "]);
+    const preview = plainText(body, { limit: 4_000 });
+    expect(preview).toContain("[Spoiler]");
+    expect(preview).not.toContain("ccc");
+    blockView.unmount();
+  }
+  const nestedInline = `||aaa **bbb|| ccc** ddd|| eee${deepTail}`;
+  const inlineView = renderDom(<MessageMarkdown {...props(nestedInline)} />);
+  const inlineHidden = [
+    ...inlineView.container.querySelectorAll("[inert]"),
+  ].map((node) => node.textContent);
+  expect(inlineHidden).toEqual(["aaa **bbb|| ccc** ddd"]);
+  const inlinePreview = plainText(nestedInline, { limit: 4_000 });
+  expect(inlinePreview).toContain("[Spoiler]");
+  expect(inlinePreview).toContain("eee");
+  expect(inlinePreview).not.toContain("ccc");
+  expect(inlinePreview).not.toContain("ddd");
+  inlineView.unmount();
+
+  // Thousands of spoilers alongside a deep block must not allocate O(spoilers * length) keys.
+  const manySpoilers = `${"||a|| ".repeat(4_000)}\n\n${nestedTildes}`;
+  const manyHtml = render(manySpoilers);
+  expect(manyHtml).toMatch(new RegExp(`^<div class="${styles.plainText}">`));
+  expect(manyHtml.match(/data-spoiler=""/g)).toHaveLength(4_000);
+
+  // Heavy (>327-node, uncached) GFM-too-deep spoiler rows memoize spoilerSpans
+  // so re-renders from live prop changes do not re-run fromMarkdown.
+  const heavyDeepSpoiler = `||secret-a|| ||secret-b|| ${"*a* ".repeat(140)}\n\n${nestedTildes}`;
+  const heavyBase = props(heavyDeepSpoiler, { edited: false });
+  const heavyView = renderDom(<MessageMarkdown {...heavyBase} />);
+  expect(heavyView.container.querySelectorAll("[inert]")).toHaveLength(2);
+  const callsAfterMount = fromMarkdownCalls.mock.calls.length;
+  heavyView.rerender(
+    <MessageMarkdown
+      {...heavyBase}
+      edited
+      interactive={false}
+      onOpenLink={() => false}
+    />,
+  );
+  expect(fromMarkdownCalls).toHaveBeenCalledTimes(callsAfterMount);
+  expect(heavyView.container.textContent).toContain("(edited)");
+  expect(heavyView.container.querySelector("button")).toBeNull();
+  heavyView.unmount();
+});
+
+it("keeps prepared output identical regardless of whether plainText or MessageMarkdown runs first", () => {
+  const emojiContent = "note[^1]\n\n[^1]: :party:";
+  const linkContent = "See[^1]\n\n[^1]: example&#46;com";
+  const taskContent = "- [x] hello\n\n[x]: /bar";
+
+  const emojiPatch = {
+    emoji: [{ shortcode: "party", url: "https://example.com/party.png" }],
+  };
+  const renderFirstEmoji = render(emojiContent, { patch: emojiPatch });
+  plainText(`${emojiContent} `);
+  const plainFirstEmoji = render(`${emojiContent} `, { patch: emojiPatch });
+  expect(renderFirstEmoji.includes("party.png")).toBe(
+    plainFirstEmoji.includes("party.png"),
+  );
+
+  const renderFirstLink = render(linkContent);
+  plainText(`${linkContent} `);
+  const plainFirstLink = render(`${linkContent} `);
+  expect(renderFirstLink.includes("example.com")).toBe(
+    plainFirstLink.includes("example.com"),
+  );
+
+  const renderFirstTask = render(taskContent);
+  plainText(`${taskContent} `);
+  const plainFirstTask = render(`${taskContent} `);
+  expect(renderFirstTask.includes('href="/bar"')).toBe(
+    plainFirstTask.includes('href="/bar"'),
+  );
+});
+
+it("memoizes PreparedMessageMarkdown across live updates and invalidates on edit, profile, largeEmoji, and callback changes", () => {
+  const firstOpen = vi.fn(() => true);
+  const secondOpen = vi.fn(() => true);
+  const aliceId = "a".repeat(64);
+  const initialProfiles = new Map<string, Profile>([
+    [aliceId, { name: "Alice" }],
+  ]);
+  const updatedProfiles = new Map<string, Profile>([
+    [aliceId, { name: "Bob" }],
+  ]);
+  const baseProps = props(
+    "**Hello** @Alice and @Bob and [link](https://example.com/invalidate)",
+    {
+      patch: { mentions: [aliceId] },
+      participantProfiles: initialProfiles,
+      onOpenLink: firstOpen,
+      edited: false,
+      largeEmoji: false,
+    },
+  );
+  const beforeMount = markdownRenders.mock.calls.length;
+  const view = renderDom(
+    <ToastProvider>
+      <MessageMarkdown {...baseProps} />
+    </ToastProvider>,
+  );
+  expect(markdownRenders).toHaveBeenCalledTimes(beforeMount + 1);
+  expect(
+    screen.getByRole("button", { name: "View Alice profile" }),
+  ).toBeInTheDocument();
+  expect(view.container.textContent).not.toContain("(edited)");
+
+  fireEvent.click(screen.getByRole("link", { name: "link" }));
+  expect(firstOpen).toHaveBeenCalledTimes(1);
+
+  // Toggling edited, largeEmoji, and onOpenLink reuses the parsed tree without re-parsing.
+  view.rerender(
+    <ToastProvider>
+      <MessageMarkdown
+        {...baseProps}
+        onOpenLink={secondOpen}
+        edited
+        largeEmoji
+      />
+    </ToastProvider>,
+  );
+  expect(markdownRenders).toHaveBeenCalledTimes(beforeMount + 1);
+  expect(view.container.textContent).toContain("(edited)");
+  expect(view.container.querySelector("[data-single-emoji]")).not.toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "link" }));
+  expect(secondOpen).toHaveBeenCalledTimes(1);
+
+  // Re-rendering with identical props does not re-parse.
+  view.rerender(
+    <ToastProvider>
+      <MessageMarkdown
+        {...baseProps}
+        onOpenLink={secondOpen}
+        edited
+        largeEmoji
+      />
+    </ToastProvider>,
+  );
+  expect(markdownRenders).toHaveBeenCalledTimes(beforeMount + 1);
+
+  // Updating a bound mention profile invalidates protected inline content and updates the button.
+  view.rerender(
+    <ToastProvider>
+      <MessageMarkdown
+        {...baseProps}
+        participantProfiles={updatedProfiles}
+        onOpenLink={secondOpen}
+        edited
+        largeEmoji
+      />
+    </ToastProvider>,
+  );
+  expect(
+    screen.getByRole("button", { name: "View Bob profile" }),
+  ).toBeInTheDocument();
+
+  // Editing row.content invalidates memoization and re-parses the new body.
+  const beforeEdit = markdownRenders.mock.calls.length;
+  view.rerender(
+    <ToastProvider>
+      <MessageMarkdown
+        {...baseProps}
+        row={{ ...baseProps.row, content: "**Updated** body" }}
+        participantProfiles={updatedProfiles}
+        onOpenLink={secondOpen}
+        edited
+        largeEmoji={false}
+      />
+    </ToastProvider>,
+  );
+  expect(markdownRenders).toHaveBeenCalledTimes(beforeEdit + 1);
+  expect(screen.getByText("Updated").tagName).toBe("STRONG");
 });

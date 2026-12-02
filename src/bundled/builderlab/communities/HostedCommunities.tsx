@@ -72,6 +72,7 @@ import {
   type Identity,
   type PendingDeletion,
   type Quota,
+  withReference,
 } from "./api";
 import { writeClipboardText } from "../../../shared/clipboard";
 import { CommunityAddressField, useCommunityAddress } from "./CommunityAddress";
@@ -101,6 +102,9 @@ export function HostedCommunities({
   navigation,
   initialCreate = false,
   onCreateClose,
+  onSwitchAccount,
+  server,
+  hostSuffix,
 }: {
   api: Api;
   active(): boolean;
@@ -115,6 +119,14 @@ export function HostedCommunities({
   initialCreate?: boolean;
   /** Explicit dismissal or completion retires the caller's creation intent. */
   onCreateClose?: (() => void) | undefined;
+  /** With `sharedSignIn`: signs out of the shared sign-in and starts a new
+   * one, for "Sign in with a different email". The card offers it on its own
+   * without a shared sign-in. */
+  onSwitchAccount?: (() => void) | undefined;
+  /** The Builderlab server these communities live on, shown before any action. */
+  server?: string | undefined;
+  /** The host new communities are created under; see `CommunityAddressField`. */
+  hostSuffix?: string | undefined;
 }) {
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -127,12 +139,21 @@ export function HostedCommunities({
   const [listQuery, setListQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(initialCreate);
   const needle = listQuery.trim().toLowerCase();
+  // Confirmations name the server too; the page header is dimmed behind them.
+  const where = server ? ` on ${server}` : "";
   const [quotaState, setQuotaState] = useState<Quota | null>(null);
   // This device's key: undefined while loading, null when it could not be read.
   const [local, setLocal] = useState<string | null>();
   const [unsupported, setUnsupported] = useState("");
   const [action, setAction] = useState<string | null>(null);
   const [error, setError] = useState("");
+  // Builderlab refused to link this device's key because another account
+  // holds it: the card offers another email in place of a Connect that
+  // would fail the same way. Its reference code is for support.
+  const [taken, setTaken] = useState<{ reference?: string | undefined } | null>(
+    null,
+  );
+  const takenAction = useRef<HTMLButtonElement>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const proceed = useRef<HTMLButtonElement>(null);
@@ -141,6 +162,8 @@ export function HostedCommunities({
   const [pendingDeletion, setPendingDeletion] =
     useState<PendingDeletion | null>(null);
   const [blockedOwner, setBlockedOwner] = useState<string | null>(null);
+  // The host a blocking request was saved for: another server or app address.
+  const [blockedHost, setBlockedHost] = useState("");
   const [deletionNotice, setDeletionNotice] = useState("");
   // The last address handed off for joining, and whether the clipboard took it.
   const [handoff, setHandoff] = useState<{
@@ -195,6 +218,7 @@ export function HostedCommunities({
       }
       loadedOwner.current = nextOwner;
       const stored = readPendingDeletion();
+      setBlockedHost(stored ? new URL(stored.backend_origin).host : "");
       setBlockedOwner(
         stored &&
           (stored.owner_pubkey !== nextOwner ||
@@ -222,7 +246,12 @@ export function HostedCommunities({
           for (const community of listed) {
             if (at !== generation.current || !activeRef.current()) return null;
             const accepted = acceptedDeletions.current.get(community.id ?? "");
-            if (!accepted || accepted.owner_pubkey !== nextOwner) continue;
+            if (
+              !accepted ||
+              accepted.owner_pubkey !== nextOwner ||
+              accepted.backend_origin !== api.origin()
+            )
+              continue;
             try {
               await api.admitDeletion(accepted.request, "recovery");
             } catch (reason) {
@@ -255,6 +284,7 @@ export function HostedCommunities({
           !community.id || !acceptedDeletions.current.has(community.id),
       );
       const nextQuota = quota(list);
+      if (nextIdentity) setTaken(null);
       setIdentity(nextIdentity);
       setCommunities(nextCommunities);
       setQuotaState(nextQuota);
@@ -284,6 +314,8 @@ export function HostedCommunities({
   const loadLocal = useCallback(() => {
     const at = ++localRead.current;
     setLocal(undefined);
+    // The refusal was about the key read before.
+    setTaken(null);
     void api
       .localKey()
       .then((key) => at === localRead.current && setLocal(key));
@@ -466,14 +498,28 @@ export function HostedCommunities({
     return () => window.removeEventListener("focus", refreshOnFocus);
   }, []);
   // Repeated inside open dialogs, whose modal backdrop hides the page copy.
-  const failure = error && (
+  const shownError = error ? withReference(error) : undefined;
+  const failure = shownError && (
     <p role="alert" className="error flex items-start gap-2 break-words">
       <WarningCircleIcon
         size={16}
         aria-hidden="true"
         className="mt-0.5 shrink-0"
       />
-      <span className="min-w-0 wrap-anywhere">{error}</span>
+      <span className="min-w-0 wrap-anywhere">
+        {shownError.text}
+        {shownError.reference && (
+          <>
+            {" "}
+            <span className="mt-1 block text-caption text-subtle">
+              Reference code for support:{" "}
+              <span className="select-all text-mono">
+                {shownError.reference}
+              </span>
+            </span>
+          </>
+        )}
+      </span>
     </p>
   );
   const bound = boundKey(identity);
@@ -517,13 +563,57 @@ export function HostedCommunities({
       : null;
 
   const bind = async () => {
-    const reply = check(
-      await api.call("bind"),
-      "Could not connect the Buzz identity.",
-    );
+    const at = generation.current;
+    let reply: Awaited<ReturnType<Api["call"]>>;
+    try {
+      reply = check(
+        await api.call("bind"),
+        "Could not connect the Buzz identity.",
+      );
+    } catch (reason) {
+      if (at === generation.current && reason instanceof ApiFailure) {
+        // Another account holds this key: asking again gets the same answer.
+        if (reason.code === "pubkey_already_bound") {
+          setTaken({ reference: reason.correlationId });
+          return;
+        }
+        // The account holds another key: show it, and the choices for it.
+        if (reason.code === "identity_already_bound") {
+          const snapshot = await load();
+          if (snapshot?.identity) return;
+        }
+      }
+      throw reason;
+    }
+    setTaken(null);
     setIdentity(reply.identity ?? null);
     await settle();
   };
+  // A refusal shown just now moves focus to its way out.
+  useEffect(() => {
+    if (taken) takenAction.current?.focus();
+  }, [taken]);
+  const signedOut = () => {
+    setPendingDeletion(null);
+    setTaken(null);
+    setAuth(null);
+    setIdentity(null);
+    setCommunities([]);
+    setQuotaState(null);
+    setLoaded(false);
+  };
+  /** Signs in again, and the browser asks which account after the sign-out. */
+  const switchAccount = sharedSignIn
+    ? onSwitchAccount
+    : () =>
+        void run("login", async () => {
+          await api.signOut();
+          signedOut();
+          loginAbort.current = new AbortController();
+          const next = await api.login(loginAbort.current.signal);
+          setAuth(next);
+          await settle();
+        });
 
   useLayoutEffect(() => {
     if (!activeRef.current() || !onOverview) return;
@@ -592,12 +682,7 @@ export function HostedCommunities({
               onClick={() =>
                 void run("sign-out", async () => {
                   await api.signOut();
-                  setPendingDeletion(null);
-                  setAuth(null);
-                  setIdentity(null);
-                  setCommunities([]);
-                  setQuotaState(null);
-                  setLoaded(false);
+                  signedOut();
                 })
               }
             >
@@ -606,7 +691,40 @@ export function HostedCommunities({
           </div>
         )}
         {!identity ? (
-          identityLoadFailed ? null : (
+          identityLoadFailed ? null : taken ? (
+            <section
+              role="alert"
+              aria-label="Identity linked to another account"
+              className="space-y-3"
+            >
+              <InlineHeader
+                icon={<WarningCircleIcon size={16} aria-hidden="true" />}
+                title="This identity is linked to a different email"
+                subtitle={`The Buzz identity on this device is already linked to another Builderlab account, so it can’t be linked to ${auth.email || "this one"}. To keep using it, sign in with the email you used before. Nothing on this device has changed.`}
+              />
+              {switchAccount && (
+                <Button
+                  ref={takenAction}
+                  variant="primary"
+                  disabled={busy}
+                  onClick={switchAccount}
+                >
+                  Sign in with a different email
+                </Button>
+              )}
+              <p className="m-0 text-caption text-subtle">
+                If that doesn’t work, contact support.
+                {taken.reference && (
+                  <span className="mt-1 block">
+                    Reference code for support:{" "}
+                    <span className="select-all text-mono">
+                      {taken.reference}
+                    </span>
+                  </span>
+                )}
+              </p>
+            </section>
+          ) : (
             <div className="space-y-3">
               <InlineHeader
                 title="Link this account to your Buzz identity"
@@ -645,8 +763,9 @@ export function HostedCommunities({
             <p className="text-body-sm text-muted">
               Your Builderlab account is linked to another Buzz key. Creating
               communities and copying addresses are paused until the identities
-              match. To keep the account’s key, sign in to Buzz on this device
-              with that key instead of switching.
+              match. To keep this device’s identity, sign in with the email you
+              used it with. To keep the account’s key, sign in to Buzz on this
+              device with that key instead of switching.
             </p>
             <dl className="text-body-sm">
               <dt className="text-muted">Account uses</dt>
@@ -654,36 +773,48 @@ export function HostedCommunities({
               <dt className="mt-2 text-muted">This device</dt>
               <dd className="m-0 break-all font-mono">{npub(local)}</dd>
             </dl>
-            <Button
-              variant="primary"
-              disabled={busy || !local}
-              onClick={() =>
-                setConfirm({
-                  title: "Switch to this device’s identity?",
-                  // kgoose revokes an unlinked key: binding it again answers 409.
-                  // The client can't tell whether this device's key already was.
-                  description:
-                    "The key your account uses now will be permanently unlinked. It can never be linked to a Builderlab account again. If this device’s key was unlinked before, Builderlab refuses it too, and your account is left with no key.",
-                  action: "Switch identity",
-                  caution: "permanent",
-                  run: async () => {
-                    check(
-                      await api.call("unbind"),
-                      "Could not release the previously connected Buzz identity.",
-                    );
-                    setPendingDeletion(null);
-                    // Unbound is a valid resting state; Connect recovers it.
-                    setIdentity(null);
-                    // The unlink is done: retire its confirmation so a
-                    // failed bind is never retried by unlinking again.
-                    setConfirm(null);
-                    if (activeRef.current()) await bind();
-                  },
-                })
-              }
-            >
-              Switch to this device’s identity
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {switchAccount && (
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={switchAccount}
+                >
+                  Sign in with a different email
+                </Button>
+              )}
+              <Button
+                // Permanent, so never the first choice offered.
+                variant={switchAccount ? "outline" : "primary"}
+                disabled={busy || !local}
+                onClick={() =>
+                  setConfirm({
+                    title: `Switch to this device’s identity${where}?`,
+                    // kgoose revokes an unlinked key: binding it again answers 409.
+                    // The client can't tell whether this device's key already was.
+                    description:
+                      "The key your account uses now will be permanently unlinked. It can never be linked to a Builderlab account again. If this device’s key was unlinked before, Builderlab refuses it too, and your account is left with no key.",
+                    action: "Switch identity",
+                    caution: "permanent",
+                    run: async () => {
+                      check(
+                        await api.call("unbind"),
+                        "Could not release the previously connected Buzz identity.",
+                      );
+                      setPendingDeletion(null);
+                      // Unbound is a valid resting state; Connect recovers it.
+                      setIdentity(null);
+                      // The unlink is done: retire its confirmation so a
+                      // failed bind is never retried by unlinking again.
+                      setConfirm(null);
+                      if (activeRef.current()) await bind();
+                    },
+                  })
+                }
+              >
+                Switch to this device’s identity
+              </Button>
+            </div>
           </section>
         ) : sharedSignIn ? null : (
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -717,6 +848,7 @@ export function HostedCommunities({
         navigation={navigation}
         id="hosted-communities-title"
         title="Communities"
+        subtitle={server}
         align="end"
         actions={
           <Button
@@ -880,9 +1012,9 @@ export function HostedCommunities({
               <p role="status" className={`${card} text-body-sm`}>
                 {blockedOwner === bound ? (
                   <>
-                    This identity has a deletion request saved from a different
-                    app address on this device. It can't be checked here, so
-                    contact support before starting another deletion.
+                    This identity has a deletion request saved for {blockedHost}{" "}
+                    on this device. It can't be checked here. Check its status
+                    there before starting another deletion.
                   </>
                 ) : (
                   <>
@@ -1024,7 +1156,7 @@ export function HostedCommunities({
                                                 }
                                                 onClick={() =>
                                                   setConfirm({
-                                                    title: `Unarchive ${name}?`,
+                                                    title: `Unarchive ${name}${where}?`,
                                                     description:
                                                       "This address will become connectable again. Connections closed during archival will not reconnect automatically.",
                                                     action: "Unarchive",
@@ -1092,7 +1224,7 @@ export function HostedCommunities({
                                                 disabled={busy || !community.id}
                                                 onClick={() =>
                                                   setConfirm({
-                                                    title: `Archive ${name}?`,
+                                                    title: `Archive ${name}${where}?`,
                                                     description:
                                                       "New and existing connections stop and the address stays reserved. Archiving can’t be undone from here without unarchiving, and the community keeps counting toward your quota — it isn’t deleted.",
                                                     action: "Archive",
@@ -1187,6 +1319,8 @@ export function HostedCommunities({
               }
               failure={failure}
               api={api}
+              server={server}
+              hostSuffix={hostSuffix}
               enabled={ready && quotaState?.canCreate !== false}
               atLimit={
                 quotaState?.canCreate === false
@@ -1229,6 +1363,7 @@ export function HostedCommunities({
       {deleteTarget && bound && (
         <DeleteCommunityDialog
           community={deleteTarget}
+          where={where}
           pending={action === "delete"}
           failure={failure}
           close={() => setDeleteTarget(null)}
@@ -1250,9 +1385,10 @@ export function HostedCommunities({
                 );
               } else if (occupied) {
                 setBlockedOwner(occupied.owner_pubkey);
+                setBlockedHost(new URL(occupied.backend_origin).host);
                 setError(
                   occupied.owner_pubkey === bound
-                    ? "Deletion was not sent. This identity has a deletion request saved from a different app address on this device. Contact support before starting another deletion."
+                    ? `Deletion was not sent. This identity has a deletion request saved for ${new URL(occupied.backend_origin).host} on this device. Check its status there before starting another deletion.`
                     : `Deletion was not sent. A deletion request from ${npub(occupied.owner_pubkey)} is already pending on this device.`,
                 );
               }
@@ -1322,7 +1458,7 @@ export function HostedCommunities({
       )}
       {transfer && (
         <TransferDialog
-          name={transfer.name ?? transfer.slug ?? "this community"}
+          name={`${transfer.name ?? transfer.slug ?? "this community"}${where}`}
           busy={busy}
           failure={failure}
           close={() => setTransfer(null)}
@@ -1358,8 +1494,11 @@ function DeleteCommunityDialog({
   failure,
   close,
   onDelete,
+  where,
 }: {
   community: Community;
+  /** ` on <server>` when the server is named, else empty. */
+  where: string;
   pending: boolean;
   failure: ReactNode;
   close(): void;
@@ -1377,7 +1516,7 @@ function DeleteCommunityDialog({
       onOpenChange={(open) => !open && close()}
       size="compact"
       initialFocus={hostInput}
-      title={`Permanently delete ${name}?`}
+      title={`Permanently delete ${name}${where}?`}
       description="This starts an irreversible deletion."
       preventClose={pending}
       actions={
@@ -1429,6 +1568,8 @@ function CreateCommunity({
   quotaLabel,
   failure,
   api,
+  server,
+  hostSuffix,
   enabled,
   atLimit,
   busy,
@@ -1440,6 +1581,8 @@ function CreateCommunity({
   quotaLabel: string | null;
   failure: ReactNode;
   api: Api;
+  server: string | undefined;
+  hostSuffix: string | undefined;
   enabled: boolean;
   atLimit: string | null;
   busy: boolean;
@@ -1490,7 +1633,11 @@ function CreateCommunity({
       }}
       preventClose={creating}
       title="Create community"
-      description="Choose your community’s address."
+      description={
+        server
+          ? `Choose your community’s address on ${server}.`
+          : "Choose your community’s address."
+      }
       leadingActions={
         quotaLabel && (
           <p className="m-0 text-body-sm text-muted">{quotaLabel}</p>
@@ -1541,6 +1688,7 @@ function CreateCommunity({
           address={address}
           busy={busy}
           inputRef={addressInput}
+          suffix={hostSuffix}
         />
       </form>
     </Dialog>

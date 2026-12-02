@@ -118,8 +118,8 @@ export function nodeClient(
   const header = (event: BuzzEvent, encoding: "base64" | "base64url") =>
     `Nostr ${Buffer.from(JSON.stringify(event)).toString(encoding)}`;
 
-  async function request(path: string, body: string) {
-    return json(await send(path, body));
+  async function request(path: string, body: string, signal?: AbortSignal) {
+    return json(await send(path, body, signal));
   }
 
   async function json(response: Response) {
@@ -129,7 +129,7 @@ export function nodeClient(
     return JSON.parse(text) as unknown;
   }
 
-  function send(path: string, body: string) {
+  function send(path: string, body: string, signal?: AbortSignal) {
     const url = `${base}${path}`;
     const nip98 = sign({
       kind: 27235,
@@ -149,6 +149,7 @@ export function nodeClient(
         ...(options.auth ? { "x-auth-tag": options.auth } : {}),
       },
       body,
+      ...(signal ? { signal } : {}),
     });
   }
 
@@ -170,8 +171,8 @@ export function nodeClient(
   return {
     pubkey,
     key: pubkey,
-    query: async (filters) =>
-      eventsDto(await request("/query", JSON.stringify(filters))),
+    query: async (filters, { signal } = {}) =>
+      eventsDto(await request("/query", JSON.stringify(filters), signal)),
     async effectiveEdit(id, channel) {
       return effectiveEditDto(
         await request(

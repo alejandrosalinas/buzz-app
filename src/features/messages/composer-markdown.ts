@@ -11,6 +11,7 @@ import {
 } from "mdast-util-gfm-strikethrough";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import type { Emphasis, PhrasingContent, Root, Text } from "mdast";
+import { parseCommonMark } from "../markdown/parse-cache";
 import type { MentionDraft } from "./mention-draft";
 import { prepareMarkdown } from "./markdown-preparation";
 import {
@@ -373,7 +374,7 @@ function authoredLiteralRanges(doc: EditorNode, mode: ComposerMarkdownMode) {
               context.ranges?.push({ start: from, end: to });
           } else if ("children" in node) node.children.forEach(visit);
         };
-        visit(fromMarkdown(context.source));
+        visit(parseCommonMark(context.source).tree as unknown as Root);
       }
       return context.ranges
         .filter((range) => range.start < end && range.end > start)
@@ -507,7 +508,7 @@ function paragraphMarkdown(
             source.slice(end);
       }
     }
-    visit(fromMarkdown(source));
+    visit(parseCommonMark(source).tree as unknown as Root);
     attention.set(node, spans);
     return spans;
   };

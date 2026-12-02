@@ -29,23 +29,29 @@ test("channel settings owns its responsive side panel and returns keyboard focus
   });
   await openChannelDetails(page);
   await expect(panel).toBeVisible();
-  // Joined panels share the workspace frame and keep a token-based header divider.
+  // The panel is a flush region of its flat joined side card. That card is a
+  // second pane on the workspace sheet, so it has no corners of its own (the
+  // sheet owns the radius), the panel adds no edge, and the header has no
+  // divider beneath it.
   const tokens = await page.addStyleTag({
     content: `:root, :root[data-color-mode] {
       --surface-panel: rgb(23, 45, 67);
       --border-standard: rgb(45, 67, 89);
-      --radius-panel: 19px;
+      --radius-container: 19px;
     }`,
   });
   try {
     await expect(panel).toHaveCSS("background-color", "rgb(23, 45, 67)");
     await expect(panel).toHaveCSS("border-top-width", "0px");
     await expect(panel).toHaveCSS("border-radius", "0px");
-    expect(
-      await workspace
-        .locator("header.panel-header")
-        .evaluate((header) => getComputedStyle(header).borderBottomColor),
-    ).toBe("rgb(45, 67, 89)");
+    await expect(panel.locator("xpath=ancestor::*[@data-joined][1]")).toHaveCSS(
+      "border-radius",
+      "0px",
+    );
+    await expect(workspace.locator("header.panel-header")).toHaveCSS(
+      "border-bottom-color",
+      "rgba(0, 0, 0, 0)",
+    );
   } finally {
     await tokens.evaluate((node) => node.remove());
   }
@@ -294,7 +300,7 @@ test.describe("description links", () => {
   });
   // Browser-only: whether a click reaches a link or the row's Edit action is
   // layout hit-testing. Role and empty-value permutations stay in Vitest.
-  test("an owner's description links open their targets, not the editor", async ({
+  test("an owner can edit description text and follow its links independently", async ({
     page,
     context,
     app,
@@ -309,7 +315,7 @@ test.describe("description links", () => {
       ["name", "R2 ops"],
       ["t", "stream"],
       ["public"],
-      ["about", `R2 runbook: ${runbook} · see #Beta`],
+      ["about", `**R2 runbook**: ${runbook} · see #Beta`],
     ]);
     await page.goto(app.origin);
     await openPage(page, "Messages");
@@ -327,37 +333,26 @@ test.describe("description links", () => {
       name: "Edit channel details",
       exact: true,
     });
-    // Permissions have loaded, so a click that reached Edit would open it.
     await expect(edit).toBeEnabled();
-    // The label is now the only pointer target for editing.
-    expect((await edit.boundingBox()).height).toBeGreaterThanOrEqual(24);
-    // Its target overhangs the label's line box, so the value sits where
-    // Members' does. The dt can't show this: the margins collapse through it.
-    // Measure inside each row's top border, which only later rows have.
-    const valueOffset = (name) =>
-      panel.getByRole("button", { name, exact: true }).evaluate((button) => {
-        const row = button.closest("dt").parentElement;
-        return (
-          row.querySelector("dd").getBoundingClientRect().top -
-          row.getBoundingClientRect().top -
-          row.clientTop
-        );
-      });
-    expect(await valueOffset("Edit description")).toBeCloseTo(
-      await valueOffset("View members"),
-      0,
-    );
     const opened = page.waitForEvent("popup");
     await panel.getByRole("link", { name: runbook, exact: true }).click();
     const external = await opened;
     expect(external.url()).toBe(runbook);
     await external.close();
     await expect(editor).toHaveCount(0);
-    await edit.click();
-    await expect(
-      editor.getByRole("textbox", { name: "Description", exact: true }),
-    ).toBeFocused();
-    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    const description = panel.getByText("R2 runbook", { exact: true });
+    const field = editor.getByRole("textbox", {
+      name: "Description",
+      exact: true,
+    });
+    const cancel = editor.getByRole("button", { name: "Cancel", exact: true });
+    await description.click();
+    await expect(field).toBeFocused();
+    await cancel.click();
+    await expect(edit).toBeFocused();
+    await edit.press("Enter");
+    await expect(field).toBeFocused();
+    await cancel.click();
     await expect(editor).toHaveCount(0);
     await panel.getByRole("link", { name: "#Beta", exact: true }).click();
     await expect(

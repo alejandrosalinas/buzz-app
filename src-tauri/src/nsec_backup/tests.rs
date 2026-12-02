@@ -434,7 +434,7 @@ async fn invalid_receipts_and_changed_recipient_owner_cannot_settle_or_reseal_a_
 }
 
 #[tokio::test]
-async fn mismatched_mapping_and_unwritable_pending_state_never_upload() {
+async fn a_mismatched_mapping_never_uploads() {
     let service = Service::new().await;
     let directory = tempfile::tempdir().unwrap();
     let host = service.host(directory.path());
@@ -445,6 +445,17 @@ async fn mismatched_mapping_and_unwritable_pending_state_never_upload() {
             .await,
         Err(Stop::Failed(Failure::OtherKeyLinked))
     );
+    assert!(service.state.lock().unwrap().uploads.is_empty());
+}
+
+// Windows cannot rename a folder that holds an open file.
+#[cfg(unix)]
+#[tokio::test]
+async fn unwritable_pending_state_never_uploads() {
+    let service = Service::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let host = service.host(directory.path());
+    service.enable(&host).await;
     service.state.lock().unwrap().mapping = Some(pubkey([1; 32]));
     service.pause_current.store(true, Ordering::SeqCst);
     let task_host = host.clone();
@@ -783,6 +794,8 @@ async fn canceled_recovery_drops_candidates_and_a_late_response_cannot_publish_t
     }
 }
 
+// Windows cannot rename a folder that holds an open file.
+#[cfg(unix)]
 #[tokio::test]
 async fn completion_persistence_failure_retains_the_same_pending_bytes_for_restart() {
     let service = Service::new().await;

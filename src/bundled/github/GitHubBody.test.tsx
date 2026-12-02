@@ -1210,3 +1210,9 @@ it("resolves relative links against each body's own item, and follows a new item
   expect(screen.getAllByAltText("Shot")[0]).toBe(shot);
   expect(view.container.querySelector("video")).toBe(movie);
 });
+
+it("shows a table that would expand past the render cell cap as plain text", () => {
+  const header = `|${" a |".repeat(200)}\n|${" - |".repeat(200)}\n`;
+  render(<GitHubBody body={header + "| x |\n".repeat(60)} url={url} />);
+  expect(screen.queryByRole("table")).toBeNull();
+});

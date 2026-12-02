@@ -8,7 +8,11 @@ import {
 import { startingChatTitle } from "./chat-title";
 import { ChatNotStarted } from "../relay/channel-writes";
 import { DraftSettings } from "./DraftSettings";
-import { SoloDraftView } from "./SoloPresentation";
+import {
+  readSoloDraftHeader,
+  SoloDraftHeader,
+  SoloDraftView,
+} from "./SoloPresentation";
 import type { SoloDraftStart } from "../channel-navigation/solo-navigation-contract";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -196,6 +200,7 @@ export function SoloDraft({
   onStarted,
   onFailed,
   projectId,
+  starred,
   extensions,
   focusRequest = 0,
   agent,
@@ -227,6 +232,8 @@ export function SoloDraft({
     | ((id: string, message: string, retry?: () => Promise<void>) => void)
     | undefined;
   projectId?: string | undefined;
+  /** File the started chat in Favorites. */
+  starred?: boolean | undefined;
 }) {
   const draftKey = region
     ? regionDraftKey(region, projectId, regionDraft?.key)
@@ -234,7 +241,9 @@ export function SoloDraft({
       ? linkedDraftKey(linkedId)
       : projectId
         ? `solo:project:${projectId}`
-        : "solo";
+        : starred
+          ? "solo:starred"
+          : "solo";
   const notify = useToastNotification();
   // Reconcile explicit route intent before the composer restores its pick.
   useState(() => prepareNamedAgentDraft(scope, `${draftKey}:new-draft`, agent));
@@ -534,6 +543,12 @@ export function SoloDraft({
           .assign(channelId, setup.projectId)
           .catch((reason) =>
             console.warn("Solo chat could not join its workspace", reason),
+          );
+      if (starred)
+        void session.sidebarPreferences
+          .setStar(channelId, true)
+          .catch((reason) =>
+            console.warn("Solo chat could not join Favorites", reason),
           );
       let starting: ReturnType<typeof session.channelWrites.start>;
       try {
@@ -967,26 +982,39 @@ export function SoloDraft({
       {error && <p role="alert">{error}</p>}
     </div>
   );
+  const header = readSoloDraftHeader(owner, {
+    ...(selectedProject ? { workspace: selectedProject } : {}),
+    ...(regionDraft ? { draft: regionDraft } : {}),
+  });
+  const settingsLabel = header.location
+    ? "Chat settings and draft location"
+    : "Chat settings";
   return (
     <SoloDraftView
-      actions={
-        <IconButton
-          ref={settingsTrigger}
-          size="toolbar"
-          aria-label="Chat settings"
-          title="Chat settings"
-          icon={<GearIcon size="1rem" aria-hidden="true" />}
-          disabled={busy}
-          onClick={() => {
-            setSettingsLifetime(draftLifetime(scope, draftSettings));
-            setSettingsOpen(true);
-          }}
+      header={
+        <SoloDraftHeader
+          header={header}
+          actions={
+            <IconButton
+              ref={settingsTrigger}
+              size="toolbar"
+              aria-label={settingsLabel}
+              title={settingsLabel}
+              icon={<GearIcon size="1rem" aria-hidden="true" />}
+              disabled={busy}
+              onClick={() => {
+                setSettingsLifetime(draftLifetime(scope, draftSettings));
+                setSettingsOpen(true);
+              }}
+            />
+          }
         />
       }
     >
       {composer}
       {settingsOpen && (
         <DraftSettings
+          location={header.location}
           finalFocus={settingsTrigger}
           session={session}
           projectId={selectedProject || undefined}

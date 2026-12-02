@@ -512,8 +512,8 @@ export function createReadState({
   };
   type LocalUnreadAttempt = {
     key: string;
-    /** A message or thread mark's covering context, saved with it. */
-    cover?: Readonly<{ channelId: string; rootId?: string | undefined }>;
+    /** A thread mark's channel, saved with it. */
+    cover?: Readonly<{ channelId: string }>;
     saved?: { revision: number; previous: number; set?: number | undefined };
   };
   const pendingLocalUnread = new Set<LocalUnreadAttempt>();
@@ -638,6 +638,37 @@ export function createReadState({
     }
     return { ...kept, homes: Object.freeze(homes) };
   }
+  /** Bumped when anything listeners read from the journal changes. Most saves
+   * of a publication pass (the signed envelope, its acknowledgement, the
+   * readback of this device's own markers) change none of it, so they notify
+   * no one. Health changes notify through `health` and leave it alone. */
+  let version = 0;
+  const shownBy = (saved: ReadJournal) => [
+    saved.state,
+    saved.localUnread,
+    saved.localCovers ?? {},
+    saved.homes ?? {},
+    saved.floor ?? 0,
+    saved.revision - (saved.quiet ?? 0),
+  ];
+  /** Takes a saved or loaded journal: true when listeners must hear of it. */
+  function install(saved: ReadJournal) {
+    const previous = journal;
+    const shown = localState(saved, now());
+    journal = saved;
+    blockedClear = saved.unread?.blockedClear;
+    blockedKeys = saved.unread?.blockedKeys ?? [];
+    capacityKeys = saved.unread?.capacityKeys ?? [];
+    if (
+      previous &&
+      same(shown, state) &&
+      same(shownBy(previous), shownBy(saved))
+    )
+      return false;
+    state = shown;
+    version++;
+    return true;
+  }
   async function save(
     change: (current: ReadJournal) => ReadJournal,
     announce = true,
@@ -710,15 +741,11 @@ export function createReadState({
     });
     if (closed) return saved;
     if (!same(journal?.state.overrides, saved.state.overrides)) unreadEpoch++;
-    journal = saved;
-    blockedClear = saved.unread?.blockedClear;
-    blockedKeys = saved.unread?.blockedKeys ?? [];
-    capacityKeys = saved.unread?.capacityKeys ?? [];
-    state = localState(saved, now());
+    const changed = install(saved);
     armUpkeep();
     if (released) schedule();
     if (announce) broadcast?.postMessage("changed");
-    emit();
+    if (changed) emit();
     return saved;
   }
   /** A peer's save is already durable, so load it without writing it back.
@@ -727,13 +754,9 @@ export function createReadState({
     const current = await storage.read?.();
     if (!current) return save((current) => current, false);
     if (closed) return;
-    journal = current;
-    blockedClear = current.unread?.blockedClear;
-    blockedKeys = current.unread?.blockedKeys ?? [];
-    capacityKeys = current.unread?.capacityKeys ?? [];
-    state = localState(current, now());
+    const changed = install(current);
     armUpkeep();
-    emit();
+    if (changed) emit();
   }
   const ready = queue(async () => {
     try {
@@ -1428,10 +1451,9 @@ export function createReadState({
                   localState(current, now()),
                   key,
                   cover.channelId,
-                  cover.rootId === UNRESOLVED_ROOT ? undefined : cover.rootId,
                 ) ?? -1,
                 cover.channelId,
-                cover.rootId ?? "",
+                "",
               ];
             }
           }
@@ -1914,6 +1936,7 @@ export function createReadState({
     const shown = localState(journal, now());
     if (!same(shown.overrides, state.overrides)) {
       state = shown;
+      version++;
       emit();
     }
     const settled = settleUnread(journal, now());
@@ -1964,6 +1987,8 @@ export function createReadState({
     captureLocalUnread,
     captureLocalUnreadRevision,
     snapshot: () => snapshot,
+    /** Changes whenever the read state or local marks do, never for health. */
+    version: () => version,
     /** Markers may be missing: a snapshot read is still owed. */
     owed: () => observationOwed,
     state: () => state,
@@ -1971,24 +1996,6 @@ export function createReadState({
     localUnreadKeys: () => Object.keys(journal?.localUnread ?? {}),
     /** A mark's saved covering context, while it is still the saved mark. */
     localCover: (key: string) => journal && coverOf(journal, key),
-    /** Saves the thread a mark's unresolved root resolved to, with its
-     * baseline then, while that mark and its unresolved cover are still saved. */
-    resolveLocalCover: (key: string, cover: LocalCover) =>
-      queue(async () => {
-        await ready;
-        const fits = (current: ReadJournal) =>
-          current.localUnread[key] === cover[0] &&
-          current.localCovers?.[key]?.[3] === UNRESOLVED_ROOT;
-        if (!journal || !fits(journal)) return;
-        await save((current) =>
-          fits(current)
-            ? {
-                ...current,
-                localCovers: { ...current.localCovers, [key]: cover },
-              }
-            : current,
-        );
-      }),
     /** A key's saved synced mark-unread stamp: a newer one fences reading. */
     unreadSet: (key: string) => journal?.state.overrides[key]?.set ?? 0,
     revision: () => journal?.revision ?? 0,

@@ -387,6 +387,7 @@ impl AppAgentHost {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 impl AppAgentHost {
     /// A host whose only agent is `agent`, saved at `path`, its key already read.
     pub(crate) fn holding(

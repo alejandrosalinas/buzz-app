@@ -28,6 +28,12 @@ it("offers appearance and the message and agent preferences, and nothing else", 
     { key: "appearance.vibe", value: "low", saved: true },
     { key: "conversations.message_density", value: "default", saved: true },
     { key: "conversations.thread_placement", value: "inline", saved: true },
+
+    {
+      key: "conversations.latest_agent_message",
+      value: "open",
+      saved: true,
+    },
     {
       key: "conversations.follow_up_behavior",
       value: "immediate",

@@ -79,6 +79,28 @@ pub(crate) struct Snapshot {
     clock_offset: Option<i64>,
 }
 
+impl Snapshot {
+    /// A saved sign-in this device could not check just now: the issuer,
+    /// the network, the clock or secure storage did not answer, and nothing
+    /// said the session ended. The next restore checks again, after a short
+    /// cooldown when the network failed. A retired session whose record
+    /// could not be removed (`cleanup`) has ended; it is not unconfirmed.
+    fn unconfirmed(&self) -> bool {
+        self.status == Status::Unavailable
+            && !self.cleanup
+            && matches!(
+                self.failure,
+                Some(
+                    "network-unavailable"
+                        | "network-timeout"
+                        | "clock-unavailable"
+                        | "storage-unavailable"
+                        | "storage-busy"
+                )
+            )
+    }
+}
+
 // No Debug, no IPC serialization. Only the secure store serializes this record.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -128,6 +150,27 @@ struct State {
     snapshot: Snapshot,
     session: Option<Arc<Session>>,
     restored: bool,
+    /// A session known to have ended whose record could not be removed
+    /// (`Snapshot::cleanup`). Kept here, not only in the published snapshot,
+    /// because a restore clears the snapshot's flag while it runs: one that
+    /// is dropped midway (a cancelled request) must not forget the end.
+    /// Set by `cleanup_failed`, and by a restore that settles with a failed
+    /// removal. Cleared wherever the snapshot's flag is cleared except the
+    /// start of a restore: a retirement (sign-out, erase, a new sign-in), a
+    /// session installed, or a restore that settles without a failed removal
+    /// of its own. A `cleanup_failed` that ran meanwhile still stands if
+    /// that restore left the record unresolved (a read or check that
+    /// failed); not once it found the record gone or replaced, or removed
+    /// it, nor after (`removed`). A retirement's own removal sets it again
+    /// if it fails. Outside a restore it always equals `Snapshot::cleanup`,
+    /// which only an Unavailable status carries; tests check both at every
+    /// `publish`.
+    ended: bool,
+    /// The revision whose retired record a restore found gone or replaced,
+    /// or removed. A removal of that record that fails afterwards, outside
+    /// `operation` (`recheck`, a refused assertion), reports one that is no
+    /// longer stored, so `cleanup_failed` drops it.
+    removed: Option<String>,
     /// Completed restore attempts, shared by callers queued on operation. A
     /// sign-out ends every attempt begun before it.
     restore_attempt: u64,
@@ -335,6 +378,8 @@ impl FederatedIdentity {
                 snapshot,
                 session: None,
                 restored: false,
+                ended: false,
+                removed: None,
                 restore_attempt: 0,
                 restore_retry_at: None,
                 closed: false,
@@ -496,6 +541,19 @@ impl FederatedIdentity {
         }
     }
     fn publish(&self, state: &State) {
+        #[cfg(test)]
+        {
+            assert!(
+                state.snapshot.status == Status::Restoring || state.ended == state.snapshot.cleanup,
+                "the known end and the snapshot's cleanup flag disagree"
+            );
+            // Only `cleanup_failed` and a restore that settles with a failed
+            // removal set the flag, and both report Unavailable.
+            assert!(
+                !state.snapshot.cleanup || state.snapshot.status == Status::Unavailable,
+                "cleanup is reported beside a status that settles the session"
+            );
+        }
         self.0.changes.send_replace(state.snapshot.clone());
     }
     /// Records the clock offset the latest refusal's response suggested, or
@@ -572,6 +630,7 @@ impl FederatedIdentity {
         state.snapshot.expires_at = Some(session.record.expires_at.clone());
         state.snapshot.expiring = false;
         state.snapshot.cleanup = false;
+        state.ended = false;
         self.signed_in(state, session.record.email.clone());
         self.watch_expiry(&session, state.cancellation.clone());
         state.session = Some(session);
@@ -698,13 +757,17 @@ impl FederatedIdentity {
     /// Removing `revision`'s retired session from storage failed.
     fn cleanup_failed(&self, revision: &str, failure: &'static str) {
         let mut state = self.state();
-        if state.closed || state.snapshot.revision != revision {
+        if state.closed
+            || state.snapshot.revision != revision
+            || state.removed.as_deref() == Some(revision)
+        {
             return;
         }
         state.snapshot.status = Status::Unavailable;
         state.snapshot.failure = Some(failure);
         state.snapshot.clock_offset = None;
         state.snapshot.cleanup = true;
+        state.ended = true;
         self.publish(&state);
     }
     /// Starts or ends a renewal's browser wait, and says so in the snapshot.
@@ -731,6 +794,7 @@ impl FederatedIdentity {
         state.snapshot.expires_at = None;
         state.snapshot.expiring = false;
         state.snapshot.cleanup = false;
+        state.ended = false;
         let session = state.session.take();
         self.publish(state);
         session
@@ -864,19 +928,25 @@ impl FederatedIdentity {
         }
     }
     pub(crate) async fn restore(&self) -> Snapshot {
+        self.restore_then(|state| state.snapshot.clone()).await
+    }
+    /// Restores, then reads the state with `read` in the same step: no other
+    /// restore can begin in between, so the caller never acts on a state
+    /// another caller's restore is about to replace (`Status::Restoring`).
+    async fn restore_then<T>(&self, read: impl FnOnce(&State) -> T) -> T {
         let attempt = {
             let state = self.state();
             let expired = state.session.as_ref().is_some_and(|session| {
                 matches!((expiry(&session.record.expires_at), now()), (Ok(expiry), Ok(now)) if expiry <= now)
             });
             if self.0.config.is_none() || state.closed || (state.restored && !expired) {
-                return state.snapshot.clone();
+                return read(&state);
             }
             state.restore_attempt
         };
         let _operation = self.0.operation.lock().await;
         self.restore_locked(attempt).await;
-        self.snapshot()
+        read(&self.state())
     }
     // Return this operation's revision so callers can fence concurrent retirement.
     async fn restore_locked(&self, attempt: u64) -> String {
@@ -915,9 +985,31 @@ impl FederatedIdentity {
             }
         }
         self.change_current(&revision, Status::Restoring, None);
+        // A session known to have ended, whose record could not be removed.
+        // Read after the flag is cleared: `ended` keeps a removal that fails
+        // in between, which the snapshot's flag then reports.
+        let ended = self.state().ended;
+        // Removing a stored session that has ended can fail. The end still
+        // stands, and the failed removal is reported beside it as cleanup:
+        // the record keeps its refusal mark (or is denied again), so it is
+        // never restored, and requests don't wait for it to be confirmed.
+        let mut cleanup = None;
+        // The record is gone: none is stored, this restore removed it, or it
+        // was replaced before this restore could.
+        let mut gone = false;
         let result = async {
-            let (raw, refusal) = self.storage(|store| store.load()).await?;
+            let (raw, refusal) = match self.storage(|store| store.load()).await {
+                Ok(loaded) => loaded,
+                // A read that doesn't answer leaves a known end standing:
+                // only its record's absence or replacement changes it.
+                Err(failure) if ended && !failure.session_denied => {
+                    cleanup = Some(failure.code);
+                    return Ok(None);
+                }
+                Err(failure) => return Err(failure),
+            };
             let Some(raw) = raw else {
+                gone = true;
                 return Ok(None);
             };
             if raw.len() > 64 * 1024 {
@@ -941,7 +1033,11 @@ impl FederatedIdentity {
                 issued_at: 0,
             });
             if refused {
-                self.remove(session).await?;
+                cleanup = self
+                    .remove_ended(session)
+                    .await
+                    .inspect_err(|_| gone = true)?;
+                gone = cleanup.is_none();
                 return Ok(None);
             }
             let checked = self.verify(&session.record).await;
@@ -957,7 +1053,11 @@ impl FederatedIdentity {
                     })))
                 }
                 Err(failure) if failure.session_denied => {
-                    self.remove(session).await?;
+                    cleanup = self
+                        .remove_ended(session)
+                        .await
+                        .inspect_err(|_| gone = true)?;
+                    gone = cleanup.is_none();
                     Err(failure)
                 }
                 Err(failure) => Err(failure),
@@ -994,7 +1094,10 @@ impl FederatedIdentity {
                 self.install_session(&mut state, session);
                 self.reread_signed_out(&mut state);
             }
-            Ok(None) => state.snapshot.status = Status::SignedOut,
+            Ok(None) => {
+                state.snapshot.status = Status::SignedOut;
+                state.snapshot.failure = None;
+            }
             Err(failure) => {
                 if failure.session_denied {
                     self.signal(SessionChange::Expired);
@@ -1009,8 +1112,38 @@ impl FederatedIdentity {
                 state.restored = failure.session_denied;
             }
         }
+        // This restore cleared the snapshot's flag when it began. Still set,
+        // it is a removal for this revision that failed meanwhile, outside
+        // `operation` (`recheck`, a refused assertion). That end stands while
+        // this restore left the record unresolved (a read or check that
+        // failed), but not once the record is gone: then it, and one of
+        // those removals that fails after this, reports a record no longer
+        // stored. A removal of this restore's own that failed is `cleanup`.
+        if gone {
+            state.snapshot.cleanup = false;
+            state.removed = Some(revision.clone());
+        }
+        state.ended = cleanup.is_some() || state.snapshot.cleanup;
+        if let Some(code) = cleanup {
+            // As `cleanup_failed` reports a retired session's removal; the
+            // next restore tries the removal again.
+            state.snapshot.status = Status::Unavailable;
+            state.snapshot.failure = Some(code);
+            state.snapshot.cleanup = true;
+            state.restored = false;
+        }
         self.publish(&state);
         revision
+    }
+    /// Removes a stored session that has ended. Its failure code when the
+    /// removal failed, for `Snapshot::cleanup`; a record another copy
+    /// already replaced is that copy's to restore, so that one is an error.
+    async fn remove_ended(&self, session: Arc<Session>) -> Result<Option<&'static str>, Failure> {
+        match self.remove(session).await {
+            Ok(()) => Ok(None),
+            Err(failure) if failure.code == "session-changed" => Err(failure),
+            Err(failure) => Ok(Some(failure.code)),
+        }
     }
     /// A renewal that fails returns its failure code; it changes nothing else.
     /// `start` is what the browser step asks of the identity provider.
@@ -1452,7 +1585,12 @@ impl FederatedIdentity {
                 if let Some(raw) = store.read()? {
                     let record: Record =
                         serde_json::from_slice(&raw).map_err(|_| "storage-corrupt")?;
-                    store.remove(&raw, &record.revision)?;
+                    // Replaced or removed since the read: by another copy,
+                    // whose record stays, or by a removal still pending.
+                    match store.remove(&raw, &record.revision) {
+                        Err("session-changed") => {}
+                        removed => removed?,
+                    }
                 }
                 Ok(())
             })

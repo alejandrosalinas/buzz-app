@@ -37,6 +37,7 @@ and token in both themes.
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |
+| An introduction that opens on its own, such as a tour | Ask the `tours` service for a turn; see [Introductions](#introductions) |
 | A settled empty or setup state | `EmptyState` with the next action |
 | Content that's loading | `LoadingRegion`: it stays quiet for the first second, so fast loads don't flicker |
 | A transient result | The shared Toast; a copy button shows its own result, see [Copy feedback](#copy-feedback) |
@@ -50,6 +51,52 @@ hover or keyboard focus reveals actions in place of passive metadata while
 the accessory stays mounted. Keep the Actions menu beside the title on touch.
 When there is no room for a separate New task button, keep New task in the
 menu.
+
+## Inline panel sheets
+
+[LayerReader](../../features/messages/LayerReader.tsx) opens a panel from a
+conversation or thread in the shared [ComposerSheet](../../features/messages/ComposerSheet.tsx)
+when the view has a composer. A view without a composer uses a centered dialog.
+The host owns the outer surface and the sheet's fixed header, including
+**Move to side panel** and **Close**.
+
+- Keep the item's title, metadata, and actions in the scrolling body. Preserve
+  their established order when adding inline support. In Docs, **Share** stays
+  in the editing row. In GitHub, repository metadata comes before the item title.
+- For a built-in panel whose content should scroll under the header, use the
+  [PanelHeading helper](../../features/panels/PanelHeading.tsx) when
+  `usePanelHeading()` returns true. Put the heading and its top inset inside
+  the scroller. Use the panel's regular layout in a tab or centered dialog.
+  The sheet provides the inset and scroll blur. Use `withLabel` to show the
+  registered panel name, such as **Docs** or **GitHub**, in the fixed header.
+  [Docs](../../bundled/docs/DocDocument.tsx) shows an editable heading inside
+  the scroller. [GitHub](../../bundled/github/index.tsx) marks the scroll root
+  because metadata and tabs can precede the heading.
+- For edge-to-edge artwork, follow [ProfilePanel](../../bundled/profiles/ProfilePanel.tsx).
+  Its content uses `data-full-bleed` and `ProfileBackdrop` marks the artwork
+  with `panelArtwork` so the shared header handles the transition as it scrolls.
+- When changing an inline panel, check it before and after scrolling, then use
+  **Move to side panel** and check the tab presentation. Start with
+  [inline-openings.spec.mjs](../../../tests/browser/inline-openings.spec.mjs)
+  and the panel's own tests.
+
+External plugins use the [panel API in the authoring guide](../../../docs/plugin-authoring-guide.md#ui).
+
+## Introductions
+
+Anything that opens without the person asking, such as a welcome or "what's
+new" tour, is declared to the `tours` service when its plugin starts, then
+waits for a turn ([`useTourTurn`](../../features/tours/react.ts) in React). It
+shows one a day, the most important first. A welcome tour reaches only someone
+new to Buzz, and a "what's new" tour only people who used Buzz before it
+shipped. It never opens over a modal, so a tour is never a modal itself. Call
+`end` when the person finishes or closes it, and Seen remembers it. A replay
+the person asks for, such as from search, calls `end` too, and takes over an
+automatic copy that's already open rather than opening a second one.
+
+Hints that appear only when someone points at or focuses a control don't take
+a turn. Neither does anything the person opened, such as replaying a tour from
+search.
 
 ## Colour structure
 

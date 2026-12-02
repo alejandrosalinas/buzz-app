@@ -41,6 +41,8 @@ import {
 } from "../../shared/identity/public-key";
 import type { RelaySession } from "../relay/session";
 import { NewMessage } from "./NewMessage";
+import { readView, writeView } from "../../shared/view-state";
+import { mentionDraft } from "../messages/mention-draft";
 import { createAgentChoices } from "../agents/choices";
 import type { LocalAgentsSnapshot } from "../agents/local";
 
@@ -167,11 +169,13 @@ function setup({ archived = [] as string[] } = {}) {
       notifyOutbox();
     }),
   };
+  const sidebarPreferences = { setStar: vi.fn(async () => []) };
   const session = {
     viewer: "f".repeat(64),
     directMessages,
     messages,
     outbox,
+    sidebarPreferences,
     channels: {
       list: () => channels,
       subscribeList: () => () => {},
@@ -244,9 +248,20 @@ function setup({ archived = [] as string[] } = {}) {
       signal: new AbortController().signal,
     }),
   });
-  const page = (visit?: PageNavigation, to?: string, at = Date.now()) => (
+  type To = string | readonly string[];
+  const page = (
+    visit?: PageNavigation,
+    to?: To,
+    at = Date.now(),
+    starred?: boolean,
+  ) => (
     <NewMessage
-      intent={to ? { to, at } : undefined}
+      intent={
+        to === undefined
+          ? undefined
+          : { to: typeof to === "string" ? [to] : to, at }
+      }
+      starred={starred}
       channels={channels.channels}
       host={
         {
@@ -268,11 +283,16 @@ function setup({ archived = [] as string[] } = {}) {
       onStarted={onStarted}
     />
   );
-  const mount = (visit?: PageNavigation, to?: string, at?: number) => {
-    const view = render(page(visit, to, at));
+  const mount = (
+    visit?: PageNavigation,
+    to?: To,
+    at?: number,
+    starred?: boolean,
+  ) => {
+    const view = render(page(visit, to, at, starred));
     return {
       ...view,
-      readdress: (next: string, nextAt: number) =>
+      readdress: (next: To, nextAt: number) =>
         view.rerender(page(visit, next, nextAt)),
     };
   };
@@ -283,6 +303,7 @@ function setup({ archived = [] as string[] } = {}) {
     directMessages,
     messages,
     outbox,
+    sidebarPreferences,
     onOpenThread,
     onStarted,
     mount,
@@ -648,14 +669,20 @@ it("orders typed matches by exact name, earlier choice, relationship, then usage
   );
 });
 
-it("matches accented names the way the directory finds them", async () => {
+it("matches accented names and handles the way the directory finds them", async () => {
   const t = setup();
   const jose = { pubkey: "a".repeat(64), name: "José" };
   const joseph = { pubkey: "b".repeat(64), name: "Joseph" };
   const paros = { pubkey: "c".repeat(64), name: "ΠΑΡΟΣ" };
   const parosKostas = { pubkey: "d".repeat(64), name: "παρος Κώστας" };
+  // The relay also finds people by their profile handle.
+  const handled = {
+    pubkey: "e".repeat(64),
+    name: "J. S.",
+    username: "josesmith",
+  };
   t.directMessages.people.mockResolvedValue({
-    people: [joseph, jose, parosKostas, paros],
+    people: [joseph, jose, parosKostas, paros, handled],
     hasMore: false,
   });
   t.mount();
@@ -666,7 +693,7 @@ it("matches accented names the way the directory finds them", async () => {
       screen
         .getAllByRole("option")
         .map((row) => row.getAttribute("aria-label")),
-    ).toEqual(["José", "Joseph"]),
+    ).toEqual(["José", "Joseph", "J. S."]),
   );
   expect(
     screen.getByRole("option", { name: "José" }).querySelector("mark"),
@@ -880,7 +907,7 @@ it("stays out of Back history until a message is written, whoever it addresses",
 });
 
 it("stays in Back history once a message is written, even if it cannot be saved", async () => {
-  const draftStorageKey = `buzz-view.v1:${JSON.stringify([scope, "direct-message:new-draft"])}`;
+  const draftStorageKey = `buzz-view.v1:${JSON.stringify([scope, `direct-message:draft:${people[0]?.pubkey}`])}`;
   const setItem = Storage.prototype.setItem;
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
     this: Storage,
@@ -989,15 +1016,15 @@ it("shows selected recipient artwork without opening or sending, and updates it 
   const t = setup();
   const view = t.mount();
   await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
-  const editor = screen.getByRole("textbox");
-  expect(editor.querySelector("[data-placeholder]")).toHaveAttribute(
+  const editor = () => screen.getByRole("textbox");
+  expect(editor().querySelector("[data-placeholder]")).toHaveAttribute(
     "data-placeholder",
     "Message Person 1",
   );
   await t.user.click(
     await screen.findByRole("option", { name: "Person 2, Agent" }),
   );
-  expect(editor.querySelector("[data-placeholder]")).toHaveAttribute(
+  expect(editor().querySelector("[data-placeholder]")).toHaveAttribute(
     "data-placeholder",
     "Message Person 1, Person 2",
   );
@@ -1013,13 +1040,12 @@ it("shows selected recipient artwork without opening or sending, and updates it 
   await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
   expect(artwork()?.querySelector('[title="Person 1"]')).toBeNull();
   expect(artwork()?.querySelector('[title="Person 2"]')).toBeInTheDocument();
-  expect(screen.getByRole("textbox")).toBe(editor);
-  expect(editor.querySelector("[data-placeholder]")).toHaveAttribute(
+  expect(editor().querySelector("[data-placeholder]")).toHaveAttribute(
     "data-placeholder",
     "Message Person 2",
   );
   await t.user.click(screen.getByRole("button", { name: "Remove Person 2" }));
-  expect(editor.querySelector("[data-placeholder]")).toHaveAttribute(
+  expect(editor().querySelector("[data-placeholder]")).toHaveAttribute(
     "data-placeholder",
     "",
   );
@@ -1048,6 +1074,19 @@ it("addresses the draft to the person it was opened from, creating the DM only o
     true,
   );
   expect(t.messages.send).toHaveBeenCalledOnce();
+});
+
+it("files a message begun from Favorites in Favorites once it is delivered", async () => {
+  const t = setup();
+  t.mount(undefined, undefined, undefined, true);
+  await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+  await t.user.type(screen.getByRole("textbox"), "Hello");
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.sidebarPreferences.setStar).toHaveBeenCalledExactlyOnceWith(
+    channel,
+    true,
+  );
 });
 
 it("takes each choice of a person once, so returning keeps later recipients", async () => {
@@ -1079,6 +1118,157 @@ it("takes each choice of a person once, so returning keeps later recipients", as
   expect(
     await screen.findByRole("button", { name: "Remove Person 1" }),
   ).toBeVisible();
+});
+
+it("keeps each person's draft while another, or a new message, is shown", async () => {
+  const t = setup();
+  const [first, , third] = people;
+  if (!first || !third) throw new Error("No people");
+  t.profiles.set(first.pubkey, { name: first.name });
+  t.profiles.set(third.pubkey, { name: third.name });
+  const now = Date.now();
+  const view = t.mount(undefined, first.pubkey, now + 1);
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  await t.user.type(screen.getByRole("textbox"), "For one");
+  // Messaging someone else never takes over the draft shown.
+  view.readdress(third.pubkey, now + 2);
+  await screen.findByRole("button", { name: "Remove Person 3" });
+  expect(screen.getByRole("textbox")).toHaveTextContent(/^$/);
+  await t.user.type(screen.getByRole("textbox"), "For three");
+  // A new message starts empty, and both drafts wait for their people.
+  view.readdress([], now + 3);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: /^Remove Person/ }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.getByRole("textbox")).toHaveTextContent(/^$/);
+  view.readdress(first.pubkey, now + 4);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+  );
+  // Choosing people in To shows their waiting draft too.
+  await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
+  await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
+  );
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.messages.send.mock.calls[0]?.[1]).toBe("For three");
+  view.readdress(first.pubkey, now + 5);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+  );
+});
+
+it("keeps a draft for whom it was while its recipient is replaced", async () => {
+  const t = setup();
+  const [first, , third, fourth, fifth] = people;
+  if (!first || !third || !fourth || !fifth) throw new Error("No people");
+  for (const person of [first, third, fourth, fifth])
+    t.profiles.set(person.pubkey, { name: person.name });
+  const now = Date.now();
+  const waiting = (person: { pubkey: string }) =>
+    `direct-message:draft:${person.pubkey}`;
+  writeView(scope, waiting(fourth), "For four");
+  writeView(scope, waiting(third), "For three");
+  const view = t.mount(undefined, first.pubkey, now + 1);
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  await t.user.type(screen.getByRole("textbox"), "For one");
+  // Emptying To to replace someone keeps the draft theirs, so Drafts & sent
+  // still lists it for them.
+  await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
+  expect(readView(scope, "direct-message:draft-for", [])).toEqual([
+    expect.objectContaining({ pubkey: first.pubkey }),
+  ]);
+  // Picking someone with a waiting draft shows it, and this one waits for
+  // the person it was for, never in a slot of its own.
+  await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
+  );
+  expect(readView(scope, waiting(first), null)).not.toBeNull();
+  // Doing it again keeps each draft.
+  await t.user.click(screen.getByRole("button", { name: "Remove Person 3" }));
+  await t.user.click(await screen.findByRole("option", { name: "Person 4" }));
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For four"),
+  );
+  view.readdress(first.pubkey, now + 2);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+  );
+  view.readdress(third.pubkey, now + 3);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
+  );
+  // Replacing the recipient with someone who has no draft addresses it to
+  // them.
+  await t.user.click(screen.getByRole("button", { name: "Remove Person 3" }));
+  await t.user.click(await screen.findByRole("option", { name: "Person 5" }));
+  await screen.findByRole("button", { name: "Remove Person 5" });
+  expect(screen.getByRole("textbox")).toHaveTextContent("For three");
+  view.readdress(third.pubkey, now + 4);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent(/^$/),
+  );
+  expect(mentionDraft(readView(scope, waiting(fifth), null)).text).toBe(
+    "For three",
+  );
+});
+
+it("moves an earlier build's single draft under its recipients", async () => {
+  const t = setup();
+  const first = people[0];
+  if (!first) throw new Error("No people");
+  t.profiles.set(first.pubkey, { name: first.name });
+  writeView(scope, "direct-message:new-draft", "Legacy");
+  writeView(scope, "direct-message:recipients", [
+    { pubkey: first.pubkey, name: first.name },
+  ]);
+  t.mount();
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("Legacy"),
+  );
+  expect(readView(scope, "direct-message:new-draft", null)).toBeNull();
+  expect(
+    mentionDraft(readView(scope, `direct-message:draft:${first.pubkey}`, null))
+      .text,
+  ).toBe("Legacy");
+});
+
+it("addresses an earlier build's draft to nobody, or keeps it for a new message", async () => {
+  const t = setup();
+  const now = Date.now();
+  const [, , third, fourth] = people;
+  if (!third || !fourth) throw new Error("No people");
+  writeView(scope, "direct-message:new-draft", "Old");
+  writeView(scope, `direct-message:draft:${third.pubkey}`, "For three");
+  const view = t.mount();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("Old"),
+  );
+  // Someone with a draft of their own shows it; the old one returns with a
+  // new message.
+  await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
+  );
+  view.readdress([], now + 1);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("Old"),
+  );
+  // Someone without one takes it.
+  await t.user.click(await screen.findByRole("option", { name: "Person 4" }));
+  await screen.findByRole("button", { name: "Remove Person 4" });
+  expect(screen.getByRole("textbox")).toHaveTextContent("Old");
+  expect(
+    mentionDraft(readView(scope, `direct-message:draft:${fourth.pubkey}`, null))
+      .text,
+  ).toBe("Old");
+  expect(readView(scope, "direct-message:new-draft", null)).toBeNull();
 });
 
 it("keeps a held message's recipients when opened from another person", async () => {

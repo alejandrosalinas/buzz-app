@@ -480,6 +480,50 @@ describe("the attention tools", () => {
       used: 1,
       next_due: NOW + 121,
     });
+    const schedule = { time: "09:00", time_zone: "Australia/Hobart" };
+    for (const name of ["watch_update", "watch_rearm"])
+      await expect(
+        call(name, {
+          id: "nudge",
+          interval_secs: 120,
+          schedule,
+          expected_state: rearmed.expected_state,
+        }),
+      ).rejects.toThrow(/interval_secs or schedule, not both/);
+    const unchanged = await call("watch_show", { id: "nudge" });
+    expect(unchanged.expected_state).toBe(rearmed.expected_state);
+    expect(unchanged.object).toEqual(rearmed.object);
+    const daily = await call("watch_update", {
+      id: "nudge",
+      schedule,
+      expected_state: rearmed.expected_state,
+    });
+    expect(daily.object).toMatchObject({ schedule });
+    expect(daily.object).not.toHaveProperty("interval_secs");
+    expect(daily.object.used).toBe(1);
+    // At 13:47 in Hobart, a 09:00 schedule runs tomorrow; an edit to 17:00
+    // moves the pending run to today.
+    const evening = await call("watch_update", {
+      id: "nudge",
+      schedule: { ...schedule, time: "17:00" },
+      expected_state: daily.expected_state,
+    });
+    expect(daily.object.next_due - evening.object.next_due).toBe(16 * 3_600);
+    expect(evening.object.used).toBe(1);
+    // Armed for later, a schedule edit still waits for armed_at.
+    const later = NOW + 3 * 86_400;
+    const armed = await call("watch_rearm", {
+      id: "nudge",
+      at: later,
+      expected_state: evening.expected_state,
+    });
+    const edited = await call("watch_update", {
+      id: "nudge",
+      schedule,
+      expected_state: armed.expected_state,
+    });
+    expect(edited.object.next_due).toBeGreaterThan(later);
+    expect(edited.object.used).toBe(1);
   });
 
   it("accepts a timer budget and an event start sent as digits", async () => {

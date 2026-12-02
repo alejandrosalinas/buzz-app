@@ -13,7 +13,7 @@ type Message = {
   method?: string;
   params?: Record<string, unknown>;
   result?: unknown;
-  error?: { code: number; message: string };
+  error?: { code: number; message: string; data?: string };
 };
 
 export type FakeTurn = {
@@ -49,12 +49,17 @@ export type FakeGoose = {
   deleted: string[];
   /** Each `session/set_config_option`, as `sessionId configId=value`. */
   configured: string[];
-  /** When set, the next system prompt set fails with it. */
-  promptError?: string;
-  /** Rejects the next native turn before it begins. */
-  rejectPrompt?: boolean;
+  /** When set, the next system prompt set fails with it; a list fails one
+   * set with each in turn. */
+  promptError?: string | string[];
+  /** Rejects the next native turn before it begins, with this error if one. */
+  rejectPrompt?: boolean | { code: number; message: string; data?: string };
   /** When set, system prompt sets wait for it. */
   promptGate?: Promise<void>;
+  /** When set, voice's instruction sets and clears wait for it. */
+  voiceGate?: Promise<void>;
+  /** When set, a voice start answers once it settles. */
+  startGate?: Promise<void>;
   /** When set, `session/set_config_option` fails with it. */
   configError?: string;
   /** The environment it started with. */
@@ -65,6 +70,9 @@ export type FakeGoose = {
   endOnSteer: boolean;
   /** Requests it never answers, as a goose that hangs. */
   silent: Set<string>;
+  /** When set, a stopped voice interaction answers at once but keeps the
+   * session busy until this settles, as goose does while it saves. */
+  liveRelease?: Promise<void>;
   killed: boolean;
   /** Asks the client a request and resolves with its response. */
   ask(method: string, params: Record<string, unknown>): Promise<Message>;
@@ -105,6 +113,12 @@ export type FakeMcpServer = {
  * in-memory MCP servers those processes reach. */
 export function fakeSpawn(
   options: Readonly<{
+    /** Shared device config, including secrets (masked by config/read). */
+    config?: Map<string, unknown>;
+    configWrite?: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<void>;
     /** Whether goose says it can reach HTTP MCP servers. */
     http?: boolean;
     /** Whether goose says it can resume a saved session. */
@@ -214,6 +228,7 @@ export function fakeSpawn(
     const reply = (id: number | string | undefined, result: unknown) =>
       send({ jsonrpc: "2.0", ...(id !== undefined && { id }), result });
     const running = new Map<string, FakeTurn>();
+    const liveInteractions = new Set<string>();
     const fake: FakeGoose = {
       id,
       options: process,
@@ -320,8 +335,11 @@ export function fakeSpawn(
           });
         }
         case "_goose/unstable/session/system-prompt/set": {
-          const failure = fake.promptError;
-          delete fake.promptError;
+          const failure = Array.isArray(fake.promptError)
+            ? fake.promptError.shift()
+            : fake.promptError;
+          if (!Array.isArray(fake.promptError) || !fake.promptError.length)
+            delete fake.promptError;
           if (failure)
             return send({
               jsonrpc: "2.0",
@@ -332,18 +350,58 @@ export function fakeSpawn(
             fake.prompts.set(sessionId, String(params.text));
             reply(id, {});
           };
-          if (fake.promptGate) return void fake.promptGate.then(set);
+          const gate =
+            (params.key === "buzz-voice" && fake.voiceGate) || fake.promptGate;
+          if (gate) return void gate.then(set);
           return set();
+        }
+        case "_goose/unstable/session/live-voice/start": {
+          if (running.has(sessionId) || liveInteractions.has(sessionId))
+            return send({
+              jsonrpc: "2.0",
+              ...(id !== undefined && { id }),
+              error: { code: -32603, message: "Goose is already working" },
+            });
+          liveInteractions.add(sessionId);
+          const started = () =>
+            reply(id, {
+              interactionId: `voice-${sessionId}`,
+              answerSdp: "answer",
+            });
+          if (fake.startGate) return void fake.startGate.then(started);
+          return started();
+        }
+        case "_goose/unstable/session/live-voice/stop": {
+          const release = () => liveInteractions.delete(sessionId);
+          if (fake.liveRelease) void fake.liveRelease.then(release);
+          else release();
+          return reply(id, {});
         }
         case "session/prompt": {
           if (fake.rejectPrompt) {
+            const rejected = fake.rejectPrompt;
             fake.rejectPrompt = false;
             return send({
               jsonrpc: "2.0",
               ...(id !== undefined && { id }),
-              error: { code: -32603, message: "Native prompt rejected" },
+              error:
+                rejected === true
+                  ? { code: -32603, message: "Native prompt rejected" }
+                  : rejected,
             });
           }
+          // Mirrors ActiveRunRegistry::start_prompt_run: the reservation
+          // spans the entire interaction, including quiet delegation gaps.
+          if (liveInteractions.has(sessionId))
+            return send({
+              jsonrpc: "2.0",
+              ...(id !== undefined && { id }),
+              error: {
+                code: -32602,
+                message: "Invalid params",
+                data: "session already has an active Live run",
+              },
+            });
           const runId = `run-${fake.turns.length + 1}`;
           const text = (params.prompt as { text: string }[])
             .map((block) => block.text)
@@ -432,8 +490,30 @@ export function fakeSpawn(
                   ? (options.namingDisabled ?? null)
                   : params.key === "DATABRICKS_MODEL_FILTER"
                     ? (options.modelFilter ?? null)
-                    : null,
+                    : options.config?.has(String(params.key))
+                      ? params.isSecret
+                        ? "********"
+                        : options.config.get(String(params.key))
+                      : null,
           });
+        case "_goose/unstable/config/upsert":
+        case "_goose/unstable/config/remove":
+          void (async () => {
+            try {
+              await options.configWrite?.(method, params);
+              if (method.endsWith("/remove"))
+                options.config?.delete(String(params.key));
+              else options.config?.set(String(params.key), params.value);
+              reply(id, {});
+            } catch {
+              send({
+                jsonrpc: "2.0",
+                ...(id !== undefined && { id }),
+                error: { code: -32603, message: "Config write failed" },
+              });
+            }
+          })();
+          return;
         case "_goose/unstable/defaults/read":
           return reply(id, defaults ?? {});
         case "_goose/unstable/defaults/save": {
@@ -467,6 +547,8 @@ export function fakeSpawn(
             providerId: params.providerId,
             models: options.supported ?? [],
           });
+        case "_goose/unstable/providers/inventory/refresh":
+          return reply(id, { refreshed: params.providerIds, skipped: [] });
         case "session/list": {
           const tags = (params._meta as { tags?: Record<string, string> })
             ?.tags;
@@ -611,6 +693,8 @@ export function gated(
       },
     /** The sessions whose request is held. */
     waiting: () => held.map((request) => request.sessionId),
+    /** Lets the newest held request go. */
+    releaseNewest: () => held.pop()?.resume(),
     /** Lets the request of `sessionId` go, or every held one. */
     release: (sessionId?: string) => {
       for (const request of held.splice(0))

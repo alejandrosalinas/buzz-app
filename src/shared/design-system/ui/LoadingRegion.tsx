@@ -12,7 +12,8 @@ export function LoadingRegion({
   /** The delayed status. Decorative motion inside it, such as `TypingDots`,
    * must be hidden from assistive technology so only the text is announced. */
   label: ReactNode;
-  children: ReactNode;
+  /** A render function can show inline placeholders on the same delay as status. */
+  children: ReactNode | ((showPending: boolean) => ReactNode);
   /** Immediate scoped error/retry; replaces only the reserved feedback slot. */
   feedback?: ReactNode;
   /** Keep delayed announcements without reserving a visible status row. */
@@ -25,6 +26,7 @@ export function LoadingRegion({
     const timer = setTimeout(() => setAnnounced(true), 1000);
     return () => clearTimeout(timer);
   }, [pending]);
+  const showPending = pending && announced;
   const status = (
     <p
       className={
@@ -32,9 +34,9 @@ export function LoadingRegion({
           ? "sr-only"
           : "buzz-loading-region-status"
       }
-      role={pending && announced ? "status" : undefined}
+      role={showPending ? "status" : undefined}
     >
-      {pending && announced ? label : ""}
+      {showPending ? label : ""}
     </p>
   );
   return (
@@ -44,7 +46,7 @@ export function LoadingRegion({
       ) : (
         <div className="buzz-loading-region-feedback">{feedback ?? status}</div>
       )}
-      {children}
+      {typeof children === "function" ? children(showPending) : children}
     </div>
   );
 }

@@ -475,15 +475,37 @@ export function useMentionChoices(
         .ensure(readKeys.split(":"), "background")
         .catch(() => {});
   }, [session, readKeys, profileGeneration, evictions]);
+  // Your verified agent that the loaded Agents page doesn't list is likely an
+  // old copy. Its inventory also holds unfinished agents the menu leaves out.
+  const shown =
+    agents.complete && revision?.status === "ready"
+      ? new Set(revision.agents.map((agent) => agent.pubkey))
+      : undefined;
+  const unlisted = shown
+    ? candidates
+        .flatMap((c) =>
+          !c.owned &&
+          attestedMine.has(c.recipient.pubkey) &&
+          !shown.has(c.recipient.pubkey)
+            ? [c.recipient.pubkey]
+            : [],
+        )
+        .join(":")
+    : "";
   const managedBy = useMemo(
     () =>
-      new Map(
-        [...owners].flatMap(([key, owner]) => {
+      new Map([
+        ...[...owners].flatMap(([key, owner]) => {
           const label = managedByDetail(owner, session.viewer, profiles);
           return label ? [[key, label] as const] : [];
         }),
-      ),
-    [owners, profiles, session.viewer],
+        ...(unlisted
+          ? unlisted
+              .split(":")
+              .map((key) => [key, "Not in your Agents list"] as const)
+          : []),
+      ]),
+    [owners, profiles, session.viewer, unlisted],
   );
   const matches = matchingMentions(candidates, query);
   // Ranking needs only the rows that can show.
@@ -492,7 +514,7 @@ export function useMentionChoices(
       attestedMine.size
         ? choices.map((c) =>
             !c.owned && attestedMine.has(c.recipient.pubkey)
-              ? { ...c, owned: true }
+              ? { ...c, owned: true, attested: true }
               : c,
           )
         : choices,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { docKey, docUrl, type Doc } from "./model";
+import { plainText } from "../../features/notifications/content";
 import {
   ArrowsClockwiseIcon,
   CaretLeftIcon,
@@ -8,7 +9,6 @@ import {
   PlusIcon,
   XIcon,
 } from "../../shared/design-system/icons";
-import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { Button } from "../../shared/design-system/ui/Button";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -25,9 +25,21 @@ import {
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
 import { SearchField } from "../../shared/design-system/ui/SearchField";
-import { TypingDots } from "../../shared/design-system/ui/TypingDots";
+import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { DocAuthor, DocTime } from "./DocMetadata";
 import styles from "./DocsPage.module.css";
+
+// Collection entries keep their identity through search and are replaced on
+// update. Weak keys let excerpts go when their document leaves the collection.
+const excerpts = new WeakMap<Doc, string>();
+
+function previewExcerpt(doc: Doc): string {
+  const cached = excerpts.get(doc);
+  if (cached !== undefined) return cached;
+  const excerpt = plainText(doc.markdown, { limit: 320 });
+  excerpts.set(doc, excerpt);
+  return excerpt;
+}
 
 export type DocsPageProps = {
   community: string;
@@ -39,6 +51,7 @@ export type DocsPageProps = {
   query: string;
   trash: boolean;
   searchRef: RefObject<HTMLElement | null>;
+  loaded: boolean;
   loading: boolean;
   showRefresh: boolean;
   more: boolean;
@@ -63,6 +76,7 @@ export function DocsPage({
   query,
   trash,
   searchRef,
+  loaded,
   loading,
   showRefresh,
   more,
@@ -93,41 +107,9 @@ export function DocsPage({
         b.event.created_at - a.event.created_at ||
         a.event.id.localeCompare(b.event.id),
     );
-  const empty = !loading && !error && !entries.length && !query;
+  const emptyTrash =
+    trash && (loaded || !loading) && !error && !entries.length && !query;
   const active = items.find((item) => item.id === selected);
-  const titleLink = (doc: Doc) => (
-    <li key={docKey(doc)}>
-      <NavigationItem
-        nativeButton={false}
-        role="link"
-        aria-label={title(doc)}
-        aria-description={`Last edited by ${author(doc).name}`}
-        render={<a href={docUrl(doc, community)} />}
-        label={<span className="text-label">{title(doc)}</span>}
-        icon={<NoteIcon size={20} className="text-subtle" aria-hidden="true" />}
-        trailing={
-          <span className={`${styles.rowMetadata} text-caption text-subtle`}>
-            <span title={`Last edited by ${author(doc).name}`}>
-              <DocAuthor {...author(doc)} avatarOnly />
-            </span>
-            <DocTime doc={doc.event} />
-          </span>
-        }
-        onClick={(event) => {
-          if (
-            event.button !== 0 ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.shiftKey ||
-            event.altKey
-          )
-            return;
-          event.preventDefault();
-          open(doc);
-        }}
-      />
-    </li>
-  );
   return (
     <div className={styles.page}>
       <div className={styles.collection} hidden={reading}>
@@ -212,52 +194,51 @@ export function DocsPage({
               )}
               <LoadingRegion
                 pending={loading}
-                statusVisibility={
-                  loading && !entries.length ? "visible" : "screen-reader"
-                }
-                label={
-                  <span className="inline-flex items-center gap-2">
-                    <TypingDots size="small" />
-                    Loading docs…
-                  </span>
-                }
+                statusVisibility="screen-reader"
+                label="Loading docs…"
               >
-                {empty ? (
-                  <EmptyState
-                    icon={null}
-                    title={trash ? "Trash is empty" : "No docs yet"}
-                    description={
-                      trash
-                        ? undefined
-                        : "Create a doc or ask an agent to save one."
-                    }
-                    action={
-                      !trash && (
-                        <Button variant="subtle" onClick={create}>
-                          <PlusIcon size={16} aria-hidden="true" />
-                          New doc
-                        </Button>
-                      )
-                    }
-                  />
-                ) : (
-                  <ul
-                    className={styles.titleList}
-                    aria-label={trash ? "Trash" : "Docs"}
-                  >
-                    {!trash && (
-                      <li key="new-page">
-                        <NavigationItem
-                          variant="text"
-                          icon={<PlusIcon size={16} aria-hidden="true" />}
-                          label="New doc"
-                          onClick={create}
+                {(showPending) =>
+                  emptyTrash ? (
+                    <EmptyState icon={null} title="Trash is empty" />
+                  ) : (
+                    <ul
+                      className={styles.docGrid}
+                      aria-label={trash ? "Trash" : "Docs"}
+                    >
+                      {!trash && !query && (
+                        <li>
+                          <SurfaceButton
+                            className={styles.newDoc}
+                            aria-label="New doc"
+                            title="New doc"
+                            onClick={create}
+                          >
+                            <PlusIcon size={20} aria-hidden="true" />
+                          </SurfaceButton>
+                        </li>
+                      )}
+                      {showPending &&
+                        !entries.length &&
+                        !error &&
+                        ["first", "second", "third"].map((slot) => (
+                          <li key={slot} aria-hidden="true">
+                            <div className={styles.thumbnail} />
+                            <div className={styles.loadingTitlePlaceholder} />
+                          </li>
+                        ))}
+                      {visible.map((doc) => (
+                        <DocPreview
+                          key={docKey(doc)}
+                          doc={doc}
+                          title={title(doc)}
+                          author={author(doc)}
+                          href={docUrl(doc, community)}
+                          onOpen={() => open(doc)}
                         />
-                      </li>
-                    )}
-                    {visible.map(titleLink)}
-                  </ul>
-                )}
+                      ))}
+                    </ul>
+                  )
+                }
               </LoadingRegion>
               {!loading && !error && query && !visible.length && (
                 <p className={styles.noMatches} role="status">
@@ -306,5 +287,91 @@ export function DocsPage({
         </Panel>
       </div>
     </div>
+  );
+}
+
+function DocPreview({
+  doc,
+  title,
+  author,
+  href,
+  onOpen,
+}: {
+  doc: Doc;
+  title: string;
+  author: Parameters<typeof DocAuthor>[0];
+  href: string;
+  onOpen(): void;
+}) {
+  const editedBy = `Last edited by ${author.name}`;
+  const excerpt = previewExcerpt(doc);
+  return (
+    <li>
+      <SurfaceButton
+        className={styles.docPreview}
+        nativeButton={false}
+        role="link"
+        aria-label={title}
+        aria-description={editedBy}
+        render={<a href={href} />}
+        onClick={(event) => {
+          if (
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          )
+            return;
+          event.preventDefault();
+          onOpen();
+        }}
+      >
+        <svg
+          className={styles.thumbnail}
+          viewBox="0 0 240 150"
+          aria-hidden="true"
+        >
+          <path
+            className={styles.thumbnailPage}
+            d="M22 149V48a18 18 0 0 1 18-18h160a18 18 0 0 1 18 18v101Z"
+          />
+          <foreignObject
+            x="40"
+            y="50"
+            width="160"
+            height="99"
+            overflow="hidden"
+          >
+            <div className={`${styles.thumbnailText} text-metadata`}>
+              <div className="line-clamp-2 text-caption" dir="auto">
+                {title}
+              </div>
+              {excerpt && (
+                <div
+                  className={`${styles.thumbnailExcerpt} text-body`}
+                  dir="auto"
+                >
+                  {excerpt}
+                </div>
+              )}
+            </div>
+          </foreignObject>
+        </svg>
+        <span
+          className={`${styles.previewTitle} line-clamp-2 text-card-title`}
+          dir="auto"
+          title={title}
+        >
+          {title}
+        </span>
+        <span className={`${styles.previewMetadata} text-caption text-subtle`}>
+          <span title={editedBy}>
+            <DocAuthor {...author} avatarOnly />
+          </span>
+          <DocTime doc={doc.event} />
+        </span>
+      </SurfaceButton>
+    </li>
   );
 }

@@ -27,10 +27,7 @@ import {
 } from "../../features/relay/recovery";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import {
-  MAX_MARKDOWN_LENGTH,
-  scanMarkdown,
-} from "../../features/relay/message-content";
+import { MAX_MARKDOWN_LENGTH } from "../../features/relay/message-content";
 import {
   EntityFailure,
   entityFailure,
@@ -57,6 +54,7 @@ import type {
   CodeBlockRenderer,
   ContributionReader,
 } from "../../features/conversation/contracts";
+import { guardDocument } from "../../features/markdown/guard";
 import {
   MarkdownDocument,
   sharedComponents,
@@ -694,8 +692,15 @@ export function Body({
 }) {
   const codeBlocks = useContext(RepoCodeBlocks);
   const plain = useMemo(
-    () => text.length > MAX_MARKDOWN_LENGTH || scanMarkdown(text).tooDeep,
+    () => !guardDocument(text, PROFILE, { chars: MAX_MARKDOWN_LENGTH }),
     [text],
+  );
+  const urlTransform = useMemo(
+    () => (url: string) => {
+      if (isBuzzLink(url)) return buzzLinkTarget(url, scope) ? url : "";
+      return /^(https?:|mailto:)/i.test(url) ? url : "";
+    },
+    [scope],
   );
   const links = useMemo(() => ({ open, scope }), [open, scope]);
   if (plain) return <div className="repo-markdown repo-plain">{text}</div>;
@@ -705,10 +710,7 @@ export function Body({
         content={text}
         profile={PROFILE}
         // Buzz links are admitted only in the current scope.
-        urlTransform={(url) => {
-          if (isBuzzLink(url)) return buzzLinkTarget(url, scope) ? url : "";
-          return /^(https?:|mailto:)/i.test(url) ? url : "";
-        }}
+        urlTransform={urlTransform}
         components={COMPONENTS}
         capabilities={{ codeBlocks, copy: true }}
         scale="document"

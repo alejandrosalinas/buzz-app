@@ -68,7 +68,7 @@ notice on the prompt. The saved
 choice is never rewritten. A request already bound to the gateway keeps that
 mode when asked again and is never resent without it.
 
-Each provider uses one protocol, with pi-ai 1.5.0's own client. Nothing
+Each provider uses one protocol, with pi-ai 1.6.1's own client. Nothing
 retries a request on another protocol:
 
 | Pi provider | Protocol under the base | pi-ai API |
@@ -78,6 +78,15 @@ retries a request on another protocol:
 
 pi-ai's Anthropic client sends Messages through the SDK's beta resource, so
 its path is `anthropic/v1/messages?beta=true`.
+
+A Databricks model (such as Gemini) goes through the descriptor's
+`pi-databricks` upstream instead: a pass-through under which Pi's Databricks
+provider sends its own requests, with its own protocol adapters, paths and
+model IDs, using a gateway-owned auth resolver so the gateway's credential and
+URL always apply (no Databricks sign-in is required). A 401/403 refusal on any
+pass-through protocol, Gemini included, drops the route's access. Without a
+`pi-databricks` upstream, a gateway turn on a Databricks model fails visibly at
+its first request.
 
 A gateway turn on any other provider's model fails visibly before it binds.
 Models the gateway serves only over MLflow chat completions (such as

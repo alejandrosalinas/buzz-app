@@ -36,6 +36,7 @@ export function IdentityBadge({
   photoContext,
   backup,
   backupAccount = "your Builderlab account",
+  backupAction = "Back up",
   onCopy,
   children,
 }: {
@@ -43,7 +44,22 @@ export function IdentityBadge({
   name: string;
   picture?: string | undefined;
   photoContext?: string | undefined;
-  backup?: "pending" | "confirmed" | "attention" | "running" | undefined;
+  /**
+   * `missing`: read, and not backed up; `unconfirmed`: this device has no
+   * receipt and no account could be asked, so a backup made elsewhere may
+   * exist. The card's back holds the way to fix either, which `backupAction`
+   * names.
+   */
+  backup?:
+    | "pending"
+    | "confirmed"
+    | "attention"
+    | "running"
+    | "missing"
+    | "unconfirmed"
+    | undefined;
+  /** The link to the card's back for a `missing` or `unconfirmed` backup. */
+  backupAction?: string | undefined;
   /** Where the backup is, e.g. "your Builderlab account". */
   backupAccount?: string | undefined;
   /** Copies the Buzz ID. The Copy button shows a copy that works; a refusal
@@ -197,6 +213,24 @@ export function IdentityBadge({
                             }}
                           >
                             Check backup
+                          </Button>
+                        </span>
+                      ) : backup === "missing" || backup === "unconfirmed" ? (
+                        <span className={`${styles.backupPill} text-label-sm`}>
+                          {backup === "missing"
+                            ? "Not backed up"
+                            : "Backup not confirmed"}{" "}
+                          ·
+                          <Button
+                            size="inline"
+                            variant="link"
+                            aria-controls={faceId}
+                            onClick={() => {
+                              action.current?.focus({ preventScroll: true });
+                              setBack(true);
+                            }}
+                          >
+                            {backupAction}
                           </Button>
                         </span>
                       ) : backup === "running" ? (

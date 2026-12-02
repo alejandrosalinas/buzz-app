@@ -137,3 +137,14 @@ it("explains an unsupported host without a lookup or write", () => {
   expect(host.channelLifecycle.load).not.toHaveBeenCalled();
   expect(host.channelLifecycle.run).not.toHaveBeenCalled();
 });
+
+it("renders nothing when no lifecycle actions are permitted", () => {
+  const { container } = render(
+    <ChannelLifecycleActions
+      channel={channel({ members: [other], viewerRole: undefined })}
+      session={session()}
+      choose={vi.fn()}
+    />,
+  );
+  expect(container).toBeEmptyDOMElement();
+});

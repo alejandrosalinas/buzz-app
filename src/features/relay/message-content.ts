@@ -1,7 +1,12 @@
-import { fromMarkdown } from "mdast-util-from-markdown";
+import {
+  MAX_MARKDOWN_DEPTH,
+  parseCommonMark,
+  type CommonMarkScan,
+  type MarkdownNode,
+} from "../markdown/parse-cache.ts";
 
 export const MAX_MARKDOWN_LENGTH = 100_000;
-export const MAX_MARKDOWN_DEPTH = 100;
+export { MAX_MARKDOWN_DEPTH };
 
 /** Active links accept credential-free HTTP(S) destinations. */
 export function safeLinkUrl(value: string): string | undefined {
@@ -23,23 +28,7 @@ export function safeMessageUrl(value: string): string | undefined {
   return url?.startsWith("https:") ? url : undefined;
 }
 
-type MarkdownNode = {
-  type: string;
-  value?: string;
-  url?: string;
-  identifier?: string;
-  alt?: string | null;
-  children?: MarkdownNode[];
-  position?: { start: { offset?: number }; end: { offset?: number } };
-};
-
-type MarkdownScan = {
-  tree: MarkdownNode;
-  tooDeep: boolean;
-  definitions: Map<string, string>;
-  images: MarkdownNode[];
-  links: MarkdownNode[];
-};
+type MarkdownScan = CommonMarkScan;
 
 /** Raw HTML in chat is shown as the typed text, except complete HTML
  * comments. Comments are hidden markup by Markdown convention, and clients
@@ -78,38 +67,10 @@ function hasUnsafeAttachmentNameCharacter(value: string): boolean {
   return false;
 }
 
-/** Parse once and bound attacker-controlled nesting before recursive render stages. */
+/** Parse once and bound attacker-controlled nesting before recursive render stages.
+ * Returned scans are shared across callers and must be treated as read-only. */
 export function scanMarkdown(content: string): MarkdownScan {
-  const tree = fromMarkdown(content) as MarkdownNode;
-  const definitions = new Map<string, string>();
-  const images: MarkdownNode[] = [];
-  const links: MarkdownNode[] = [];
-  const pending = [{ node: tree, depth: 0 }];
-  let tooDeep = false;
-  while (pending.length) {
-    const current = pending.pop();
-    if (!current) continue;
-    const { node, depth } = current;
-    if (depth > MAX_MARKDOWN_DEPTH) {
-      tooDeep = true;
-      continue;
-    }
-    if (
-      node.type === "definition" &&
-      typeof node.identifier === "string" &&
-      typeof node.url === "string" &&
-      !definitions.has(node.identifier.toLowerCase())
-    )
-      definitions.set(node.identifier.toLowerCase(), node.url);
-    if (node.type === "image" || node.type === "imageReference")
-      images.push(node);
-    if (node.type === "link" || node.type === "linkReference") links.push(node);
-    for (let index = (node.children?.length ?? 0) - 1; index >= 0; index--) {
-      const child = node.children?.[index];
-      if (child) pending.push({ node: child, depth: depth + 1 });
-    }
-  }
-  return { tree, tooDeep, definitions, images, links };
+  return parseCommonMark(content);
 }
 
 function resolvedNodeUrl(

@@ -1,4 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+  PanelHeading,
+  usePanelHeading,
+} from "../../features/panels/PanelHeading";
 import type { PanelProps } from "../../features/panels/service";
 import {
   CaretLeftIcon,
@@ -24,6 +28,7 @@ export function ChangesetPanel({
   turns,
 }: Pick<PanelProps, "target"> & { turns: Turns }) {
   const link = useMemo(() => parseTarget(target), [target]);
+  const panelHeading = usePanelHeading();
   const found = link && turns.find(link.turn, link.checkout);
   const [chosen, setChosen] = useState(link?.file);
   useEffect(() => setChosen(link?.file), [link?.file]);
@@ -50,23 +55,38 @@ export function ChangesetPanel({
     [patch.value],
   );
   if (!link || !found)
-    return <p role="alert">This changeset was recorded in another Buzz.</p>;
+    return (
+      <p className={panelHeading ? "m-0 px-4" : undefined} role="alert">
+        This changeset was recorded in another Buzz.
+      </p>
+    );
   const pending = listed.error === undefined && !files;
   const step = (by: number) => files && setChosen(files[index + by]?.path);
+  const title = found.checkout.label;
+  const summary = files ? (
+    <>
+      {plural(files.length, "file")} changed <Counts {...totals(files)} />
+    </>
+  ) : undefined;
   return (
-    <div className={styles.panel}>
-      <InlineHeader
-        level={3}
-        title={found.checkout.label}
-        subtitle={
-          files ? (
-            <>
-              {plural(files.length, "file")} changed{" "}
-              <Counts {...totals(files)} />
-            </>
-          ) : undefined
-        }
-      />
+    <div
+      className={styles.panel}
+      data-heading-in-panel={!!panelHeading || undefined}
+    >
+      {panelHeading ? (
+        <>
+          <PanelHeading>
+            <h2 className="m-0 text-heading break-words">{title}</h2>
+          </PanelHeading>
+          {summary && (
+            <p data-buzz-ui="" className="m-0 text-body-sm text-subtle">
+              {summary}
+            </p>
+          )}
+        </>
+      ) : (
+        <InlineHeader title={title} subtitle={summary} />
+      )}
       <LoadingRegion
         pending={pending}
         label="Reading the changes…"

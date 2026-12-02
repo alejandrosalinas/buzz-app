@@ -17,6 +17,8 @@ import {
   createNativeSession,
   followCommunity,
   nativeBuilderlab,
+  sessionTarget,
+  signInAgain,
 } from "./session";
 import { createAgentClient } from "./agents/client";
 import { startTurnStatusRecovery } from "./agents/turn-status";
@@ -70,8 +72,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
   }
   const session = dev?.session ?? createNativeSession(ctx.federatedIdentity);
   ctx.effect(() => () => session.dispose());
-  // Remote agents and speech use the sign-in server of the community in view;
-  // the rest of Builderlab stays with the build's.
+  // Remote agents, speech and hosted communities use the sign-in server of the
+  // community in view; the rest of Builderlab stays with the build's.
   const agentSession = dev
     ? session
     : followCommunity(session, ctx.federatedIdentity, ctx.relay);
@@ -246,7 +248,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
     (!nativeIdentityEnabled()
       ? brokerApi
       : loginAvailable
-        ? createApi(createNativeBackend(session, () => linking))
+        ? createApi(
+            createNativeBackend(agentSession, () =>
+              // Only the build's sign-in links automatically.
+              agentSession.target ? Promise.resolve() : linking,
+            ),
+          )
         : null);
   const Communities = ({
     active,
@@ -261,7 +268,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
     initialCreate: boolean;
     onCreateClose(): void;
   }) => {
-    const state = useSyncExternalStore(session.subscribe, session.snapshot);
+    const state = useSyncExternalStore(
+      agentSession.subscribe,
+      agentSession.snapshot,
+    );
     useLayoutEffect(() => {
       if (
         active() &&
@@ -287,7 +297,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
         />
       );
     const viewer =
-      state.status === "signed-in" && dev ? session.viewerSession() : undefined;
+      state.status === "signed-in" && dev
+        ? agentSession.viewerSession()
+        : undefined;
+    // Name the server before anything acts on it.
+    const server = dev ? undefined : new URL(sessionTarget(agentSession)).host;
     return state.status === "signed-in" ? (
       <HostedCommunities
         initialCreate={initialCreate}
@@ -296,14 +310,40 @@ export const apply: PluginModule["apply"] = (ctx) => {
         key={
           viewer && "broker" in viewer
             ? viewer.broker.revision
-            : state.account?.subject
+            : `${sessionTarget(agentSession)}:${state.account?.subject}`
         }
         api={communities}
         active={active}
         onOverview={onOverview}
         join={ctx.communityJoin?.open}
         sharedSignIn
+        onSwitchAccount={() => signInAgain(agentSession)}
+        server={server}
+        // A server without a wildcard host: no suffix beats a wrong one.
+        hostSuffix={agentSession.hostSuffix ?? (dev ? undefined : "")}
       />
+    ) : agentSession.target ? (
+      // Another server's sign-in is not the account notice's, so it lives here.
+      <div className="flex flex-col gap-3">
+        <ManagementHeader
+          navigation={navigation}
+          title="Communities"
+          subtitle={server}
+        />
+        {state.status !== "pending" && (
+          <p className="text-body-sm text-secondary">
+            Sign in to {agentSession.providerName ?? server} to manage its
+            communities.
+          </p>
+        )}
+        <Login
+          session={agentSession}
+          available={loginAvailable}
+          active={active}
+          showHeading={false}
+          openIdentity={openIdentity}
+        />
+      </div>
     ) : (
       heading
     );
@@ -338,7 +378,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
         key={navigation?.entryId}
         active={active}
         initialSection={createRequested ? "communities" : undefined}
-        keepAccountVisible={state.status !== "signed-in"}
+        // Another server's sections bring their own sign-in.
+        keepAccountVisible={
+          state.status !== "signed-in" && !agentSession.target
+        }
         summaries={{ communities: communityOverview, agents: agentOverview }}
         agentServer={agentServer}
         account={

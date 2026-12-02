@@ -34,7 +34,8 @@ export type IdentityArchives = ReturnType<
 /** The relay archives an owned identity only when its latest profile names
  * its owner, and the caller can't publish that profile. */
 export class UnattestedProfile extends Error {
-  constructor() {
+  /** The relay has no profile of it at all, not just one without its owner. */
+  constructor(readonly missingProfile = false) {
     super("Its profile doesn't name you as its owner");
   }
 }
@@ -214,13 +215,20 @@ export function createIdentityArchives(
   /** Render and submit guard: self, relay owner/admin from the relay-signed
    * 13534 roster, or verified NIP-OA owner. `auth` is ownership evidence even
    * when `admin` is the path used to sign. Null means no path. */
-  async function consent(
+  async function consent(target: string, signal: AbortSignal) {
+    return (await inspect(target, signal)).path;
+  }
+  /** `consent()`'s path, and whether the read found a profile at all. */
+  async function inspect(
     target: string,
     signal: AbortSignal,
-  ): Promise<{ auth?: readonly string[]; admin?: true } | null> {
+  ): Promise<{
+    path: { auth?: readonly string[]; admin?: true } | null;
+    hasProfile: boolean;
+  }> {
     if (closed || !writer || !viewer || !authority || !HEX.test(target))
-      return null;
-    if (target === viewer) return {};
+      return { path: null, hasProfile: true };
+    if (target === viewer) return { path: {}, hasProfile: true };
     const events = await reader.read(
       [
         { kinds: [0], authors: [target], limit: 1 },
@@ -247,8 +255,12 @@ export function createIdentityArchives(
       ([name, key]) => name === "member" && key === viewer,
     )?.[2];
     const admin = role === "owner" || role === "admin";
-    if (!auth && !admin) return null;
-    return { ...(auth && { auth }), ...(admin && { admin: true as const }) };
+    const hasProfile = !!profile;
+    if (!auth && !admin) return { path: null, hasProfile };
+    return {
+      path: { ...(auth && { auth }), ...(admin && { admin: true as const }) },
+      hasProfile,
+    };
   }
   async function request(
     action: IdentityArchiveAction,
@@ -272,7 +284,7 @@ export function createIdentityArchives(
       ...(caller ? [caller] : []),
     ]);
     try {
-      const path = await consent(target, signal);
+      const { path, hasProfile } = await inspect(target, signal);
       // Relay order: role authority stands alone, so never attach a credential
       // whose time bounds could fail it.
       let auth = path?.admin ? undefined : path?.auth;
@@ -283,7 +295,7 @@ export function createIdentityArchives(
       ) {
         if (!issue) throw new Error("You can no longer archive this identity");
         // The relay ignores a profile proof's time bounds, not its absence.
-        if (!path && !attest) throw new UnattestedProfile();
+        if (!path && !attest) throw new UnattestedProfile(!hasProfile);
         auth = await issue(target, signal);
         signal.throwIfAborted();
         template = archiveRequestTemplate(action, target, auth);

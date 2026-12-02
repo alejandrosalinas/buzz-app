@@ -16,6 +16,10 @@ import {
 import type { DocsWorkspace } from "./workspace";
 import { useLiveUpdatesInterrupted } from "./live-updates";
 import { useIdentityNames } from "../../features/identity-names/react";
+import {
+  PanelHeading,
+  usePanelHeading,
+} from "../../features/panels/PanelHeading";
 import { isTransientFailure } from "../../features/relay/errors";
 import { avatarMedia } from "../../shared/avatar-source";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -108,6 +112,7 @@ export function DocDocument({
   created?: CreatedDoc | undefined;
 }) {
   const notify = useToastNotification();
+  const panelHeading = usePanelHeading();
   const initialDoc = created?.doc;
   const cachedDraft = useRef(workspace.drafts.get(docKey(address))).current;
   const [doc, setDoc] = useState(cachedDraft?.base ?? initialDoc);
@@ -660,6 +665,35 @@ export function DocDocument({
       disabled={loading}
     />
   );
+  const heading = loading ? (
+    <LoadingRegion
+      pending
+      label="Loading doc…"
+      statusVisibility="screen-reader"
+    >
+      <div className={readerStyles.loadingHeader}>
+        <div
+          className={`${readerStyles.loadingTitle} text-heading`}
+          aria-hidden="true"
+        >
+          <span className="h-3 w-1/2 rounded-full bg-affordance-disabled" />
+        </div>
+        <DocBylinePlaceholder />
+      </div>
+    </LoadingRegion>
+  ) : doc && canEdit && !unavailable && !doc.deleted ? (
+    <DocTitle
+      ref={titleInput}
+      value={title}
+      onValueChange={setTitle}
+      disabled={blocking}
+      readOnly={!editing}
+    />
+  ) : (
+    <h2 className="m-0 text-heading">
+      {!unavailable && doc ? displayTitle : "Doc"}
+    </h2>
+  );
   return (
     <article
       className={styles.documentPane}
@@ -670,6 +704,7 @@ export function DocDocument({
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: blank-space clicks extend the existing textbox hit area; keyboard users reach that textbox with Tab. */}
       <section
         className={readerStyles.document}
+        data-heading-in-panel={!!panelHeading || undefined}
         aria-label="Doc contents"
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
@@ -697,34 +732,10 @@ export function DocDocument({
           editor.current?.focusEnd();
         }}
       >
-        {loading ? (
-          <LoadingRegion
-            pending
-            label="Loading doc…"
-            statusVisibility="screen-reader"
-          >
-            <div className={readerStyles.loadingHeader}>
-              <div
-                className={`${readerStyles.loadingTitle} text-heading`}
-                aria-hidden="true"
-              >
-                <span className="h-3 w-1/2 rounded-full bg-affordance-disabled" />
-              </div>
-              <DocBylinePlaceholder />
-            </div>
-          </LoadingRegion>
-        ) : doc && canEdit && !unavailable && !doc.deleted ? (
-          <DocTitle
-            ref={titleInput}
-            value={title}
-            onValueChange={setTitle}
-            disabled={blocking}
-            readOnly={!editing}
-          />
+        {panelHeading ? (
+          <PanelHeading withLabel>{heading}</PanelHeading>
         ) : (
-          <h2 className="text-heading">
-            {!unavailable && doc ? displayTitle : "Doc"}
-          </h2>
+          heading
         )}
         {doc && !unavailable && (
           <DocByline

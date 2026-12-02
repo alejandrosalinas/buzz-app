@@ -56,7 +56,12 @@ describe("inline address", () => {
 
   it("keeps the visits of tabs opened beside the inline thread when it closes or moves", () => {
     const other = "d".repeat(64);
-    const tab = { ...inline, messageId: other, threadRootId: other };
+    const tab = {
+      ...inline,
+      messageId: other,
+      threadRootId: other,
+      messageLink: true as const,
+    };
     const earlier = { ...inline, messageId: reply, threadRootId: reply };
     const closed = inlineDismissal(tab, root, true);
     // The visit on screen leaves; the tab's earlier visit stays for Back.
@@ -64,21 +69,23 @@ describe("inline address", () => {
     expect(closed?.visits(inline)).toBe(true);
     expect(closed?.visits(earlier)).toBe(false);
     // The side pane keeps its own selection: the fallback names no tab.
-    expect(closed?.fallback).toEqual(conversation);
+    expect(parseOpenTarget(closed?.fallback)).toEqual(conversation);
     expect(inlineToTab(tab, root)?.visits(earlier)).toBe(false);
   });
 
   it("renames a reply's inline visits to its root, and only when they differ", () => {
     const named = { ...conversation, inline: reply };
     const dismissal = canonicalInline(named, reply, root);
-    expect(dismissal?.fallback).toEqual(inline);
-    expect(dismissal?.visits(named)).toBe(true);
     // The linked reply stays named under its verified root.
-    expect(
-      canonicalInline({ ...named, inlineMessage: reply }, reply, root)
-        ?.fallback,
-    ).toEqual({ ...inline, inlineMessage: reply });
+    expect(dismissal?.fallback).toEqual({ ...inline, inlineMessage: reply });
+    expect(dismissal?.visits(named)).toBe(true);
     expect(canonicalInline(inline, root, root)).toBeUndefined();
+    // A root a tab already shows goes to that tab, at the linked reply.
+    expect(canonicalInline(named, reply, root, true)?.fallback).toEqual({
+      ...conversation,
+      messageId: reply,
+      threadRootId: root,
+    });
   });
 
   it("hands the inline thread to the visit of its tab", () => {
@@ -103,6 +110,12 @@ describe("inline address", () => {
         root,
       ),
     ).toEqual(inline);
+    // A link with no hint names its message until the reader reads it.
+    expect(routedInline({ ...conversation, messageId: reply }, reply)).toEqual({
+      ...conversation,
+      inline: reply,
+      inlineMessage: reply,
+    });
   });
 
   it("opens a layer over the view it came from and closes it to what was under it", () => {

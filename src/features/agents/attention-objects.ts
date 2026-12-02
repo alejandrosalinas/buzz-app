@@ -295,6 +295,7 @@ export async function checkedWrite(
   // An interval the owner set stays editable; the agent cannot set a new one.
   if (
     value?.type === "timer" &&
+    value.interval_secs !== undefined &&
     value.interval_secs < MIN_INTERVAL_SECS &&
     !(was?.type === "timer" && was.interval_secs === value.interval_secs)
   )

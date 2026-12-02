@@ -34,7 +34,7 @@ import {
   ThinkingHighIcon,
   CircleNotchIcon,
 } from "../../shared/design-system/icons/index";
-import { MAX_MARKDOWN_LENGTH, scanMarkdown } from "../relay/message-content";
+import { MAX_MARKDOWN_LENGTH } from "../relay/message-content";
 import type { RelaySession } from "../relay/session";
 import type { MemoryEntry, MemorySnapshot } from "./memory";
 import type { Agent } from "./service";
@@ -50,6 +50,7 @@ import type { ConversationExtensions } from "../conversation/contracts";
 import { labelText } from "../messages/label-text";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { remarkMemoryLinks } from "./memory-markdown";
+import { guardDocument } from "../markdown/guard";
 import {
   MarkdownDocument,
   sharedComponents,
@@ -451,7 +452,7 @@ function MemoryBody({
   body: string;
   links?: MemoryLinks | undefined;
 }) {
-  if (body.length > MAX_MARKDOWN_LENGTH || scanMarkdown(body).tooDeep)
+  if (!guardDocument(body, PROFILE, { chars: MAX_MARKDOWN_LENGTH }))
     return <div className={styles.plain}>{body}</div>;
   return (
     <MemoryLinksContext value={links}>

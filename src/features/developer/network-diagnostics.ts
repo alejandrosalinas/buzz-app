@@ -33,6 +33,7 @@ export type NetworkSource =
   | "catalog"
   | "threads"
   | "sidebar-preferences"
+  | "channel-activity"
   | "visibility";
 export type NetworkEvent = Readonly<{
   sequence: number;

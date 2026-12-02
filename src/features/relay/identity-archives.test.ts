@@ -1004,6 +1004,25 @@ it("the relay refuses an issued request proof alone while the profile names no o
     ),
   ).rejects.toThrow("invalid: missing auth tag");
 });
+it("says whether a refusal for want of an owner proof found any profile at all", async () => {
+  const request = (fixture: ReturnType<typeof archiveRelay>) =>
+    writable(fixture).request("archive", target.pubkey, undefined, async () =>
+      authTag(target, viewer),
+    );
+  await expect(request(archiveRelay(viewer, relay))).rejects.toMatchObject({
+    missingProfile: true,
+  });
+  const profile = signed(target, {
+    kind: 0,
+    content: JSON.stringify({ name: "Agent" }),
+    tags: [],
+  });
+  const fixture = archiveRelay(viewer, relay, [profile]);
+  await expect(request(fixture)).rejects.toMatchObject({
+    missingProfile: false,
+  });
+  expect(fixture.signedBy).toEqual([]);
+});
 it("archives nothing when its profile isn't republished, and a retry finishes", async () => {
   const fixture = archiveRelay(viewer, relay);
   const archives = writable(fixture);

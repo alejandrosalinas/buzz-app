@@ -161,10 +161,22 @@ test("continues indexed pages and raw ID pages through their final cursors", asy
   await open(page, storageUrl);
   const result = await page.evaluate(async () => {
     const c = window.artifactTest.open("viewer", "relay", "test", {
-      project: () => [{ index: "all", value: "", order: "same" }],
+      project: ({ record }) => [
+        { index: "all", value: "", order: record.local.order },
+      ],
     });
     await c.importBatch({
-      records: ["a", "b", "c"].map((id) => ({ id, local: {} })),
+      records: [
+        { id: "d", local: { order: "first" } },
+        { id: "c", local: { order: "same" } },
+        { id: "a", local: { order: "same" } },
+        { id: "b", local: { order: "same" } },
+      ],
+      preferences: [
+        { id: "d", value: false },
+        { id: "a", value: null },
+        { id: "c", value: { pinned: true } },
+      ],
     });
     const first = await c.page({ index: "all", value: "", limit: 2 });
     const last = await c.page({
@@ -180,14 +192,20 @@ test("continues indexed pages and raw ID pages through their final cursors", asy
     });
     const ids = await c.knownIds({ limit: 2 });
     const lastIds = await c.knownIds({ limit: 2, after: ids.next });
-    const emptyIds = await c.knownIds({ after: "c" });
+    const emptyIds = await c.knownIds({ after: "d" });
     return {
       first: {
-        ids: first.entries.map((entry) => entry.record.id),
+        rows: first.entries.map(({ record, preference }) => [
+          record.id,
+          preference,
+        ]),
         next: first.next,
       },
       last: {
-        ids: last.entries.map((entry) => entry.record.id),
+        rows: last.entries.map(({ record, preference }) => [
+          record.id,
+          preference,
+        ]),
         next: last.next,
       },
       empty,
@@ -197,13 +215,238 @@ test("continues indexed pages and raw ID pages through their final cursors", asy
     };
   });
   expect(result).toEqual({
-    first: { ids: ["a", "b"], next: { order: "same", id: "b" } },
-    last: { ids: ["c"], next: undefined },
+    first: {
+      rows: [
+        ["d", false],
+        ["a", null],
+      ],
+      next: { order: "same", id: "a" },
+    },
+    last: {
+      rows: [
+        ["b", undefined],
+        ["c", { pinned: true }],
+      ],
+      next: undefined,
+    },
     empty: { entries: [] },
     ids: { ids: ["a", "b"], next: "b" },
-    lastIds: { ids: ["c"] },
+    lastIds: { ids: ["c", "d"] },
     emptyIds: { ids: [] },
   });
+});
+
+test("pages matching IDs in either index order within the collection scope", async ({
+  page,
+  storageUrl,
+}) => {
+  await open(page, storageUrl);
+  const result = await page.evaluate(async () => {
+    const definition = {
+      project({ record, preference }) {
+        const { created, activity, keys } = record.local;
+        const pin = preference === true ? "0" : "1";
+        return [
+          ...Object.entries({ created, activity }).flatMap(([index, time]) =>
+            time === undefined
+              ? []
+              : [{ index, value: "", order: `${pin}:${time}` }],
+          ),
+          ...keys.map((value, n) => ({
+            index: "search",
+            value,
+            order: `${n}`,
+          })),
+        ];
+      },
+    };
+    const { open } = window.artifactTest;
+    const c = open("viewer", "relay", "test", definition);
+    await c.importBatch({
+      records: [
+        {
+          id: "non-member",
+          local: { created: "00", activity: "00", keys: [] },
+        },
+        {
+          id: "a",
+          local: { created: "01", activity: "01", keys: ["ta", "ta"] },
+        },
+        { id: "b", local: { created: "01", activity: "99", keys: ["ta"] } },
+        {
+          id: "c",
+          local: { created: "99", activity: "01", keys: ["ta", "few"] },
+        },
+        {
+          id: "pinned",
+          local: { created: "99", activity: "99", keys: ["ta"] },
+        },
+        { id: "member-without-order", local: { keys: ["ta", "unplaced"] } },
+        ...Array.from({ length: 260 }, (_, i) => ({
+          id: `filler-${i}`,
+          local: { created: "50", activity: "50", keys: [] },
+        })),
+      ],
+      preferences: [{ id: "pinned", value: true }],
+    });
+    for (const other of [
+      open("other", "relay", "test", definition),
+      open("viewer", "other", "test", definition),
+      open("viewer", "relay", "other", definition),
+      open("viewer", "relay", "test", { ...definition, name: "other" }),
+    ]) {
+      await other.importBatch({
+        records: [
+          { id: "non-member", local: { keys: ["ta"] } },
+          {
+            id: "member-without-order",
+            local: { created: "00", activity: "00", keys: [] },
+          },
+        ],
+      });
+    }
+    const pages = {};
+    for (const index of ["created", "activity"]) {
+      const query = {
+        index,
+        value: "",
+        limit: 2,
+        membership: { index: "search", value: "ta" },
+      };
+      const first = await c.pageMatching(query);
+      const next = await c.pageMatching({ ...query, after: first.next });
+      pages[index] = {
+        first: first.entries.map(({ record, preference }) => [
+          record.id,
+          preference,
+        ]),
+        cursor: first.next,
+        last: next.entries.map(({ record }) => record.id),
+        end: next.next,
+      };
+    }
+    const sparse = {
+      index: "created",
+      value: "",
+      limit: 1,
+      membership: { index: "search", value: "few" },
+    };
+    const invalidMembership = await Promise.allSettled(
+      [undefined, null, { index: "search" }].map((membership) =>
+        c.pageMatching({ ...sparse, membership }),
+      ),
+    );
+    return {
+      pages,
+      invalidMembership: invalidMembership.map(({ status }) => status),
+      sparse: (await c.pageMatching(sparse)).entries.map(
+        ({ record }) => record.id,
+      ),
+      empty: await c.pageMatching({
+        ...sparse,
+        after: { order: "1:99", id: "c" },
+      }),
+      noMembership: await c.pageMatching({
+        ...sparse,
+        membership: { index: "search", value: "f" },
+      }),
+      noOrdering: await c.pageMatching({
+        ...sparse,
+        membership: { index: "search", value: "unplaced" },
+      }),
+    };
+  });
+  expect(result).toEqual({
+    pages: {
+      created: {
+        first: [
+          ["pinned", true],
+          ["a", undefined],
+        ],
+        cursor: { order: "1:01", id: "a" },
+        last: ["b", "c"],
+        end: undefined,
+      },
+      activity: {
+        first: [
+          ["pinned", true],
+          ["a", undefined],
+        ],
+        cursor: { order: "1:01", id: "a" },
+        last: ["c", "b"],
+        end: undefined,
+      },
+    },
+    sparse: ["c"],
+    invalidMembership: ["rejected", "rejected", "rejected"],
+    empty: { entries: [] },
+    noMembership: { entries: [] },
+    noOrdering: { entries: [] },
+  });
+});
+
+test("rejects an indexed page with a missing record when that record is due", async ({
+  page,
+  storageUrl,
+}) => {
+  await open(page, storageUrl);
+  const result = await page.evaluate(async () => {
+    const c = window.artifactTest.open();
+    await c.importBatch({
+      records: [
+        { id: "a", local: {} },
+        { id: "b", local: {} },
+      ],
+      preferences: [{ id: "a", value: { pinned: true } }],
+    });
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("buzz-artifacts-v1");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("records", "readwrite");
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+        tx.objectStore("records").delete([
+          c.scope.partition,
+          JSON.stringify(["test", "tasks"]),
+          "b",
+        ]);
+      });
+    } finally {
+      db.close();
+    }
+    const query = { index: "archive", value: "false", limit: 1 };
+    const pages = [];
+    for (const read of [
+      (query) => c.page(query),
+      (query) =>
+        c.pageMatching({
+          ...query,
+          membership: { index: "archive", value: "false" },
+        }),
+    ]) {
+      const first = await read(query);
+      const failed = await read({ ...query, after: first.next }).then(
+        () => "unexpected",
+        (error) => error.message,
+      );
+      pages.push({ first, failed });
+    }
+    const excluded = await c.pageMatching({
+      ...query,
+      membership: { index: "pin", value: "true" },
+    });
+    return { pages, excluded };
+  });
+  for (const { first, failed } of result.pages) {
+    expect(first.entries.map(({ record }) => record.id)).toEqual(["a"]);
+    expect(first.next).toEqual({ order: "a", id: "a" });
+    expect(failed).toBe("Artifact index has no record");
+  }
+  expect(result.excluded).toEqual({ entries: result.pages[0].first.entries });
 });
 
 test("rolls back received batches and migration failures without publishing changes", async ({
@@ -1670,6 +1913,67 @@ test("direct reads do not wait for an index-only transaction", async ({
   expect(result.ids.ids).toEqual(["task"]);
   expect(result.error).toBeNull();
   expect(result.checkpoint).toBeNull();
+});
+
+test("reads many IDs in one transaction with the results of single reads", async ({
+  page,
+  storageUrl,
+}) => {
+  await open(page, storageUrl);
+  const result = await page.evaluate(async () => {
+    const c = window.artifactTest.open();
+    await c.importBatch({
+      records: [
+        { id: "a", local: { title: "A" } },
+        { id: "b", local: { title: "B" } },
+      ],
+      preferences: [{ id: "b", value: { pinned: true } }],
+    });
+    await window.artifactTest
+      .open("other")
+      .importBatch({ records: [{ id: "elsewhere", local: {} }] });
+    const ids = ["b", "missing", "a", "b", "elsewhere"];
+    let transactions = 0;
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) {
+      transactions++;
+      return transaction.apply(this, args);
+    };
+    let entries;
+    try {
+      entries = await c.getMany(ids);
+    } finally {
+      IDBDatabase.prototype.transaction = transaction;
+    }
+    const reject = (promise) =>
+      promise.then(
+        () => null,
+        (error) => error.name,
+      );
+    return {
+      transactions,
+      entries,
+      singles: await Promise.all(ids.map((id) => c.get(id))),
+      empty: await c.getMany([]),
+      invalid: await reject(c.getMany(["a", {}])),
+      oversized: await reject(
+        c.getMany(Array.from({ length: 1001 }, (_, i) => `task-${i}`)),
+      ),
+    };
+  });
+  expect(result.transactions).toBe(1);
+  expect(result.entries).toEqual(result.singles);
+  expect(result.entries.map((entry) => entry?.record.id)).toEqual([
+    "b",
+    undefined,
+    "a",
+    "b",
+    undefined,
+  ]);
+  expect(result.entries[0].preference).toEqual({ pinned: true });
+  expect(result.empty).toEqual([]);
+  expect(result.invalid).toBe("DataError");
+  expect(result.oversized).toBe("Error");
 });
 
 // Real transaction completion and BroadcastChannel ordering own this contract.

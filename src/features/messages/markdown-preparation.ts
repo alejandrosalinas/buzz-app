@@ -1,6 +1,4 @@
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmTable } from "micromark-extension-gfm-table";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { parseGfmTable } from "../markdown/parse-cache";
 import { MAX_MARKDOWN_LENGTH, scanMarkdown } from "../relay/message-content";
 import { normalizeWrappedLinks } from "./message-link-parts";
 
@@ -67,10 +65,7 @@ function spoilerDelimiters(content: string): readonly number[] {
   if (!content.includes("||")) return Object.freeze([]);
   // Table separators are grammar, not prose. Reuse the same GFM table parser
   // as the renderer without enabling autolinks, which can consume closing pipes.
-  const tree = fromMarkdown(content, {
-    extensions: [gfmTable()],
-    mdastExtensions: [gfmTableFromMarkdown()],
-  });
+  const tree = parseGfmTable(content);
   const positions: number[] = [];
   const visit = (node: MarkdownNode) => {
     if (isLiteralMarkdownContext(node.type) || node.type === "table") return;
@@ -115,7 +110,9 @@ export const plainProseTree = (content: string) => ({
 });
 
 /** Pure, immutable Markdown work; `preparedMarkdown` keeps recent results.
- * `scanned` receives the prepared content's scan when one was made. */
+ * `scanned` receives the prepared content's scan when one was made.
+ * GFM-only extra nesting (autolinks, tables, strikethrough, footnotes) is
+ * enforced at GFM parse/render time under the same `MAX_MARKDOWN_DEPTH` cap. */
 export function prepareMarkdown(
   content: string,
   scanned?: (scan: ReturnType<typeof scanMarkdown>) => void,

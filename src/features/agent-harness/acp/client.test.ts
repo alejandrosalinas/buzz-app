@@ -969,6 +969,7 @@ describe("resuming a saved session", () => {
         first.id,
         "Be Buzz.",
         undefined,
+        undefined,
       );
     } finally {
       updates.mockRestore();
@@ -1066,6 +1067,34 @@ describe("resuming a saved session", () => {
     await expect(
       acp.open({ cwd: "/work", systemPrompt: "", load: "saved-1" }),
     ).resolves.toMatchObject({ id: "saved-1" });
+  });
+
+  it("opens untimed without the deadline that stops the harness, for a caller that bounds its own wait", async () => {
+    vi.useFakeTimers();
+    const harness = fakeHarness({
+      capabilities: LOADS,
+      silent: ["session/load", "session/new"],
+    });
+    const acp = await start(harness);
+    // Neither is ever answered: the harness stopping later ends them.
+    const untimed = Promise.allSettled([
+      acp.open({
+        cwd: "/work",
+        systemPrompt: "",
+        load: "saved-1",
+        untimed: true,
+      }),
+      acp.open({ cwd: "/work", systemPrompt: "", untimed: true }),
+    ]);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS * 2);
+    expect(harness.started[0]?.killed).toBe(false);
+    const timed = expect(
+      acp.open({ cwd: "/work", systemPrompt: "", load: "saved-2" }),
+    ).rejects.toThrow("did not answer session/load");
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await timed;
+    expect(harness.started[0]?.killed).toBe(true);
+    await untimed;
   });
 
   it("waits for the harness to acknowledge a close before loading it again", async () => {

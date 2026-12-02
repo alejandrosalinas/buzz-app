@@ -2,7 +2,11 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
 import { createRelaySession, UNREAD_BACKSTOP_INTERVAL } from "./session";
-import { readJournal, type ReadJournal } from "./read-state-storage";
+import {
+  newReadJournal,
+  readJournal,
+  type ReadJournal,
+} from "./read-state-storage";
 import { keypair, message, metadata, roster, signed } from "./testing";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -16,11 +20,11 @@ function deferred() {
   });
   return { promise, release };
 }
-function setup(count = 1, snapshot = false) {
+function setup(count = 1, snapshot = false, initial?: ReadJournal) {
   const viewer = keypair(),
     relay = keypair(),
     peer = keypair();
-  let journal: ReadJournal | undefined;
+  let journal = initial;
   let receive: (events: readonly RelayEvent[]) => void = () => {};
   let live: LiveCallbacks | undefined;
   const marker = deferred(),
@@ -143,6 +147,48 @@ function setup(count = 1, snapshot = false) {
       owner.session.unread.snapshot({ kind: "channel", channelId: "other" }),
   };
 }
+
+it("updates the open Inbox and badge when the saved frontier first loads", async () => {
+  const h = setup(1, false, {
+    ...newReadJournal(),
+    state: { frontiers: { other: 11 }, overrides: {} },
+  });
+  const mention = (time: number) =>
+    message(h.peer, "other", "Mention", time, [["p", h.viewer.pubkey]]);
+  const read = mention(11);
+  const unread = mention(12);
+  h.receive([read, unread]);
+
+  const feed = h.session.unread;
+  const counts = () =>
+    feed
+      .inbox()
+      .items.map(({ messageId, unreadCount }) => [messageId, unreadCount]);
+  const updates: ReturnType<typeof counts>[] = [];
+  const badge: (number | null)[] = [];
+  const stopInbox = feed.subscribeInbox(() => updates.push(counts()));
+  const stopBadge = feed.subscribe(
+    { kind: "channel", channelId: "other" },
+    () => badge.push(h.snapshot().observedCount),
+  );
+  try {
+    expect(counts()).toEqual([
+      [unread.id, 1],
+      [read.id, 1],
+    ]);
+    expect(h.snapshot().observedCount).toBe(2);
+    await expect
+      .poll(() => updates.at(-1))
+      .toEqual([
+        [unread.id, 1],
+        [read.id, 0],
+      ]);
+    expect(badge.at(-1)).toBe(1);
+  } finally {
+    stopInbox();
+    stopBadge();
+  }
+});
 
 it("initial unread markers and evidence bypass held optional profiles without cancelling them", async () => {
   const h = setup();

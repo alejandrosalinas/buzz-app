@@ -10,6 +10,7 @@ import type { RelaySession } from "../../features/relay/session";
 import { hasEventProof, type RelayEvent } from "../../features/relay/events";
 import { channelIdentity } from "../../features/relay/channel-labels";
 import { PublishRejected } from "../../features/relay/outbox";
+import { createDocLinkTitles } from "./doc-link-titles";
 import {
   DocConflict,
   DOC_KIND,
@@ -501,6 +502,7 @@ export function createDocsWorkspace(session: RelaySession) {
     publish,
     list,
     reconcile,
+    linkTitles: createDocLinkTitles(session, reconcile, lifetime.signal),
     create,
     resolve,
     authority,

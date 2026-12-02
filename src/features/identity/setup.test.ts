@@ -9,6 +9,7 @@ import {
   createKey,
   createSetup,
   importKey,
+  importLegacyKey,
   keepBackup,
   type SetupStep,
 } from "./setup";
@@ -360,11 +361,15 @@ it("creating or importing a key refuses while another key is on this device, bef
     snapshot: () => ({ status: "ready", viewer: "ab".repeat(32) }),
     create,
     importKey: importNsec,
+    importLegacy: importNsec,
   } as unknown as Identity;
   await expect(createKey(identity).run()).rejects.toThrow(
     "already has a different Buzz key",
   );
   await expect(importKey(identity, "nsec1")).rejects.toThrow(
+    "already has a different Buzz key",
+  );
+  await expect(importLegacyKey(identity)).rejects.toThrow(
     "already has a different Buzz key",
   );
   expect(create).not.toHaveBeenCalled();

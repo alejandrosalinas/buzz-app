@@ -1,6 +1,7 @@
 import { fromMarkdown, type Options } from "mdast-util-from-markdown";
 import type { Root } from "mdast";
 import { scanMarkdown } from "../relay/message-content";
+import { isGfmOnlySyntax, parseGfm } from "./parse-cache";
 import type { MarkdownProfile } from "./profiles";
 
 type Node = { type: string; children?: Node[] };
@@ -9,6 +10,7 @@ type Node = { type: string; children?: Node[] };
  * transforms, so every node the renderer will build is seen before any HAST
  * or React conversion. */
 export function parseForGuard(content: string, profile: MarkdownProfile): Root {
+  if (isGfmOnlySyntax(profile.syntax)) return parseGfm(content).tree;
   const data: {
     micromarkExtensions?: NonNullable<Options["extensions"]>;
     fromMarkdownExtensions?: NonNullable<Options["mdastExtensions"]>;
@@ -50,8 +52,13 @@ export function guardDocument(
   profile: MarkdownProfile,
   limits: Readonly<{ chars: number; cells?: number | undefined }>,
 ) {
-  if (content.length > limits.chars || scanMarkdown(content).tooDeep)
-    return false;
+  if (content.length > limits.chars) return false;
+  if (isGfmOnlySyntax(profile.syntax)) {
+    const parsed = parseGfm(content);
+    if (parsed.tooDeep) return false;
+    return limits.cells === undefined || parsed.tableCells <= limits.cells;
+  }
+  if (scanMarkdown(content).tooDeep) return false;
   return (
     limits.cells === undefined ||
     tableCells(parseForGuard(content, profile)) <= limits.cells

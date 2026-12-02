@@ -6,14 +6,23 @@ import type { AgentLibrary } from "../agents/library";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { profileTarget } from "../profiles/target";
 
+/** The username the relay verified for `profile` on a completed check. A
+ * cached verification may be stale, so it names nobody ahead of others. */
+export const checkedHandle = (profile: Profile | undefined) =>
+  profile?.verified?.status === "checked"
+    ? profile.verified.username
+    : undefined;
+
 /** The names a person's signed prose mention binds by: their shown name and,
- * when verified, both verified names, so prose written under either name
- * preference stays a mention. Renderers key their caches on the same list. */
+ * when verified, their verified names and username, so prose written under
+ * either name preference, or by an agent tagging their handle, stays a
+ * mention. Renderers key their caches on the same list. */
 export function profileMentionNames(profile: Profile | undefined) {
   return [
     profile?.name,
     profile?.verified?.displayName,
     profile?.verified?.fullName,
+    profile?.verified?.username,
   ];
 }
 
@@ -41,10 +50,23 @@ export function profileMentionParts(
   const spansSeam = (start: number, end: number) =>
     seams.some((seam) => start < seam && seam < end);
   const names = new Map<string, Set<string>>();
+  const handles = new Map<string, Set<string>>();
+  // Every username these people go by, checked or not: a hyphen continues a
+  // username, so none of them names anyone when one follows it.
+  const usernames = new Set<string>();
   for (const id of new Set(identities)) {
     const target = profileTarget(id);
     if (!target) continue;
-    const labels = row.mentionLabels?.find((item) => item.id === id)?.names ?? [
+    const frozen = row.mentionLabels?.find((item) => item.id === id);
+    const handle = frozen ? frozen.handle : checkedHandle(profiles?.get(id));
+    for (const username of [handle, profiles?.get(id)?.verified?.username])
+      if (username) usernames.add(username.toLowerCase());
+    if (handle) {
+      const holders = handles.get(handle.toLowerCase()) ?? new Set<string>();
+      holders.add(target);
+      handles.set(handle.toLowerCase(), holders);
+    }
+    const labels = frozen?.names ?? [
       ...profileMentionNames(profiles?.get(id)),
       ...agents
         .filter((agent) => agent.pubkey === id)
@@ -96,12 +118,40 @@ export function profileMentionParts(
       plain = i = bound.end;
       continue;
     }
-    const candidate = candidates.find(
-      ([name]) =>
-        text.startsWith(name, i + 1) &&
-        !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
-        !spansSeam(i, i + 1 + name.length),
+    const fits = (name: string) =>
+      !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
+      !(
+        /^(-|\.[\p{L}\p{N}_-])/u.test(text.slice(i + 1 + name.length)) &&
+        usernames.has(name.toLowerCase())
+      ) &&
+      !spansSeam(i, i + 1 + name.length);
+    const named = candidates.find(
+      ([name]) => text.startsWith(name, i + 1) && fits(name),
     );
+    const reads = (name: string) =>
+      text.slice(i + 1, i + 1 + name.length).toLowerCase() ===
+        name.toLowerCase() && fits(name);
+    // A verified handle, in any case, names its holders ahead of a namesake's
+    // other name, as send resolves it; only a longer name, in any case,
+    // outranks it. A handle people share stays as ambiguous as any shared name.
+    const handle = [...handles.keys()]
+      .filter(reads)
+      .sort((a, b) => b.length - a.length)[0];
+    // A longer name outranks the handle. Unqualified names bind in their own
+    // case only, so one written in another case stays plain, whole.
+    const longer =
+      handle &&
+      candidates.find(([name]) => name.length > handle.length && reads(name));
+    const candidate: readonly [string, ReadonlySet<string>] | undefined = longer
+      ? named && named[0].length > (handle as string).length
+        ? named
+        : [text.slice(i + 1, i + 1 + longer[0].length), new Set<string>()]
+      : handle
+        ? [
+            text.slice(i + 1, i + 1 + handle.length),
+            handles.get(handle) as ReadonlySet<string>,
+          ]
+        : named;
     if (!candidate) {
       i++;
       continue;

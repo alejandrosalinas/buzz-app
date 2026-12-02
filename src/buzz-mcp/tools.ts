@@ -431,7 +431,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "users",
-    "Profiles by pubkey or name: each row's quoted profile name, then, for a name search, (verified: …) when the relay verified a different name, then the quoted about text, then archived for an identity the relay archived. A name search leaves archived identities out unless include_archived is true; ids always returns them.",
+    "Profiles by pubkey or name: each row's quoted profile name, then (verified: …) when the relay verified a different name, then @username, the handle to mention them by, when the relay verified one, then the quoted about text, then archived for an identity the relay archived. A name search leaves archived identities out unless include_archived is true; ids always returns them.",
     { ids: strs, q: str, include_archived: { type: "boolean" } },
   ),
   tool(
@@ -1375,11 +1375,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     // One deadline bounds the key both the search and the archive check use.
     const deadline = archiveDeadline();
     const relay = tools.relayKey(deadline);
-    const [people, byId, archived] = await Promise.all([
-      ids.length ? undefined : tools.searchPeople(q ?? "", relay),
+    const [people, byId, verifiedById, archived] = await Promise.all([
+      ids.length ? undefined : tools.searchPeople(q ?? "", relay, deadline),
       ids.length
         ? client.query([{ kinds: [0], authors: ids, limit: ids.length }])
         : undefined,
+      ids.length ? tools.verifiedNames(ids, deadline, relay) : undefined,
       // The standalone lookup serves both the search and the archive list.
       tools.archivedIdentities(deadline, client.relayAuthorLookup && relay),
     ]);
@@ -1390,11 +1391,13 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       key !== client.pubkey &&
       !!archived?.has(key);
     const profiles = people?.profiles ?? byId ?? [];
-    const verified = people?.verified ?? new Map<string, VerifiedProfile>();
+    const verified =
+      people?.verified ?? verifiedById ?? new Map<string, VerifiedProfile>();
     const shown = (pubkey: string, name: string) => {
       const found = verified.get(pubkey);
-      const label = found && (found.fullName ?? found.displayName);
-      return label && label !== name ? ` (verified: ${label})` : "";
+      if (!found) return "";
+      const label = found.fullName ?? found.displayName;
+      return `${label !== name ? ` (verified: ${label})` : ""} @${found.username}`;
     };
     const byKey = new Map<string, { aliases: readonly string[]; row: string }>([
       ...newest(profiles).map((event) => {
@@ -2085,14 +2088,26 @@ async function post(
   // Refuse an overlong message before uploading its files.
   checkLength(args.audience as "everyone" | "details" | "agents", body);
   // Uploads come after every refusal; their links name no one.
-  const mentions = await tools.mentions(channel, body, list(args.mentions));
+  // One deadline bounds every relay read the recipients need, so a stalled
+  // relay delays a send once, not once per read.
+  const deadline = archiveDeadline();
+  const mentions = await tools.mentions(
+    channel,
+    body,
+    list(args.mentions),
+    deadline,
+  );
   // The runner suppresses every relay event authored by this agent. A post
   // receipt must not suggest that a self-mention scheduled another session.
   if (mentions.includes(tools.client.pubkey))
     throw new Error(
       "Self-mentions do not wake your other sessions. Nothing was posted. Use self_handoff with channel, text, and thread outside a Solo chat.",
     );
-  const warning = await tools.unarchived(mentions, "Nothing was posted.");
+  const warning = await tools.unarchived(
+    mentions,
+    "Nothing was posted.",
+    deadline,
+  );
   const files = await tools.attach(paths);
   const content = `${body}${files.links}`;
   const template: Template = {
@@ -2741,15 +2756,23 @@ class Tools {
     };
   }
 
+  /** The standalone host's relay key lookup, made once per call however
+   * many reads need it. */
+  private relayAuthorLookup() {
+    const { relayAuthorLookup } = this.client;
+    return relayAuthorLookup && this.once("relay-author", relayAuthorLookup);
+  }
+
   /** The relay's key: rejects when it can't be learned now, or by
    * `deadline`; undefined when the relay has none. */
   async relayKey(deadline?: number): Promise<string | undefined> {
-    const { relayAuthor, relayAuthorLookup } = this.client;
-    if (relayAuthor !== undefined || !relayAuthorLookup) return relayAuthor;
-    if (deadline === undefined) return relayAuthorLookup();
+    const { relayAuthor } = this.client;
+    const lookup = this.relayAuthorLookup();
+    if (relayAuthor !== undefined || !lookup) return relayAuthor;
+    if (deadline === undefined) return lookup;
     const found = await within(
       deadline,
-      relayAuthorLookup().then((key) => ({ key })),
+      lookup.then((key) => ({ key })),
       undefined,
     );
     if (!found) throw new Error("The relay's key took too long");
@@ -2763,7 +2786,7 @@ class Tools {
    * gives neither can't tell; a relay with no self key archives no one. */
   async archivedIdentities(
     deadline: number,
-    lookup = this.client.relayAuthorLookup?.(),
+    lookup = this.relayAuthorLookup(),
   ): Promise<ReadonlySet<string> | undefined> {
     const client = this.client;
     if (!lookup && !("signingAuthority" in client)) return undefined;
@@ -2819,9 +2842,12 @@ class Tools {
 
   /** Fails, naming them, when the relay archived any of `people`; otherwise
    * "", or a warning line when the archive list can't be read. */
-  async unarchived(people: readonly string[], outcome: string) {
+  async unarchived(
+    people: readonly string[],
+    outcome: string,
+    deadline = archiveDeadline(),
+  ) {
     if (!people.length) return "";
-    const deadline = archiveDeadline();
     const archived = await this.archivedIdentities(deadline);
     if (!archived)
       return `\n${ARCHIVE_UNREAD}, so archived identities were not checked.`;
@@ -2841,7 +2867,9 @@ class Tools {
     );
   }
 
-  async searchPeople(q: string, key = this.relayKey()) {
+  /** People matching `q`. With `deadline`, a verified-name read still open
+   * then is stopped and the search goes on with the verification it found. */
+  async searchPeople(q: string, key = this.relayKey(), deadline?: number) {
     let unknownKey = false;
     const [named, relay] = await Promise.all([
       [...q].length <= PROFILE_SEARCH_QUERY_MAX
@@ -2869,11 +2897,25 @@ class Tools {
       ),
     ];
     const heads = named?.filter((event) => event.kind !== 0) ?? [];
-    const { names: verified, failed } = await this.verifiedNamesBy(
-      authority,
-      order,
-      heads,
-    );
+    const stop = new AbortController();
+    const read = this.verifiedNamesBy(authority, order, heads, stop.signal);
+    const { names: verified, failed } = await (deadline === undefined
+      ? read
+      : within(deadline, read, undefined)
+          .then(
+            async (found) =>
+              found ?? {
+                ...(await this.verifiedNamesBy(
+                  authority,
+                  order,
+                  heads,
+                  undefined,
+                  false,
+                )),
+                failed: true,
+              },
+          )
+          .finally(() => stop.abort()));
     return {
       searched: !!named,
       profiles,
@@ -2935,7 +2977,7 @@ class Tools {
    * weight: lower wins when people share a name. A relay-verified name
    * outranks a name someone gave their own profile, so a profile cannot take
    * a verified person's name. */
-  async aliases(pubkeys: readonly string[]) {
+  async aliases(pubkeys: readonly string[], deadline = archiveDeadline()) {
     const wanted = [...new Set(pubkeys)];
     const aliases = new Map<string, Map<string, number>>();
     const add = (pubkey: string, name: unknown, weight: number) => {
@@ -2954,7 +2996,10 @@ class Tools {
       add(event.pubkey, profile.display_name, NAME_WEIGHT.displayName);
       add(event.pubkey, profile.name, NAME_WEIGHT.name);
     }
-    for (const [pubkey, verified] of await this.verifiedNames(wanted)) {
+    for (const [pubkey, verified] of await this.verifiedNames(
+      wanted,
+      deadline,
+    )) {
       add(pubkey, verified.displayName, NAME_WEIGHT.verifiedDisplayName);
       add(pubkey, verified.username, NAME_WEIGHT.verifiedUsername);
       add(pubkey, verified.fullName, NAME_WEIGHT.verifiedFullName);
@@ -2964,27 +3009,45 @@ class Tools {
 
   /** The relay's verified names (kind 30382) for `pubkeys`, read as the app
    * reads them, so `send` and the app agree on who is verified. None without
-   * the connection's relay key. */
-  async verifiedNames(pubkeys: readonly string[]) {
-    return (
-      await this.verifiedNamesBy(
-        relayAuthorityOf(this.client.relayAuthor),
-        pubkeys,
+   * the relay's key, and none when the key or the names can't be read by
+   * `deadline`, so a stalled read leaves callers the names people gave
+   * themselves. */
+  async verifiedNames(
+    pubkeys: readonly string[],
+    deadline = archiveDeadline(),
+    key = this.relayKey(deadline),
+  ) {
+    const none = new Map<string, VerifiedProfile>();
+    const stop = new AbortController();
+    const read = key
+      .then((relay) =>
+        this.verifiedNamesBy(relayAuthorityOf(relay), pubkeys, [], stop.signal),
       )
-    ).names;
+      .then(
+        ({ names }) => names,
+        () => none,
+      );
+    try {
+      return await within(deadline, read, none);
+    } finally {
+      // A read still open past the deadline is no longer wanted.
+      stop.abort();
+    }
   }
 
   private async verifiedNamesBy(
     authority: VerifiedProfileAuthority | undefined,
     pubkeys: readonly string[],
     known: readonly unknown[] = [],
+    signal?: AbortSignal,
+    read = true,
   ) {
     const names = new Map<string, VerifiedProfile>();
     let failed = false;
     if (!authority) return { names, failed };
     const subjects = [...new Set(pubkeys)].filter((key) => HEX_KEY.test(key));
     const batches: string[][] = [];
-    for (let at = 0; at < subjects.length; at += VERIFIED_PROFILE_BATCH)
+    for (let at = 0; read && at < subjects.length; at += VERIFIED_PROFILE_BATCH)
       batches.push(subjects.slice(at, at + VERIFIED_PROFILE_BATCH));
     const found = [
       ...known,
@@ -2992,7 +3055,9 @@ class Tools {
         await Promise.all(
           batches.map((batch) =>
             this.client
-              .query([verifiedProfileFilter(authority.pubkey, batch)])
+              .query([verifiedProfileFilter(authority.pubkey, batch)], {
+                signal,
+              })
               .catch(() => {
                 failed = true;
                 return [];
@@ -3056,6 +3121,7 @@ class Tools {
     channel: string,
     content: string,
     explicit: readonly string[],
+    deadline = archiveDeadline(),
   ) {
     const keys = new Set(explicit.map(pubkey));
     for (const match of content.matchAll(/nostr:(npub1[02-9ac-hj-np-z]{58})/g))
@@ -3063,20 +3129,28 @@ class Tools {
     const prose = content
       .replace(/^```[\s\S]*?^```/gm, " ")
       .replace(/`[^`\n]*`/g, " ");
-    if (!prose.includes("@") && !keys.size) return [];
+    // Only an @ that starts a word can name someone, so an email address or
+    // a URL reads no names.
+    const tags = [...prose.matchAll(/(^|\s)@/g)];
+    if (!tags.length && !keys.size) return [];
     const members = await this.members(channel);
-    if (prose.includes("@")) {
-      const byName = await this.aliases(members.map((member) => member.pubkey));
+    if (tags.length) {
+      const byName = await this.aliases(
+        members.map((member) => member.pubkey),
+        deadline,
+      );
       const longest = [...byName.keys()].sort((a, b) => b.length - a.length);
       const unknown: string[] = [];
-      for (const match of prose.matchAll(/(^|\s)@/g)) {
+      for (const match of tags) {
         const rest = prose
           .slice((match.index ?? 0) + match[0].length)
           .toLowerCase();
         const name = longest.find(
           (candidate) =>
             rest.startsWith(candidate) &&
-            /^($|[\s,;.!?:)\]}])/.test(rest.slice(candidate.length)),
+            /^($|[\s,;!?:)\]}]|\.(?![a-z0-9_-]))/.test(
+              rest.slice(candidate.length),
+            ),
         );
         const found = name ? bestNamed(byName.get(name)) : [];
         if (found.length === 1) keys.add(found[0] as string);

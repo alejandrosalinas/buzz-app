@@ -5,6 +5,7 @@
 // in the app, which holds the agent's key: a call to one here is a request
 // back to the plugin. `pi.sh` runs this with Node in the folder its packages
 // are installed in.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -154,15 +155,27 @@ export function protectModels(models, inspect, conversationFor) {
 /** How Pi's own providers reach the model gateway: each by its native
  * protocol, under the gateway's root for Pi. A request keeps its model's
  * own ID, which the gateway resolves; any other provider is refused there
- * (README: "gateway mode"). */
+ * (README: "gateway mode"). An Anthropic model sends its effort once, at
+ * the top level: the gateway may serve it from a backend that takes one
+ * effort per request and refuses Pi's per-message effort markers and inline
+ * tool_addition blocks. */
 const PROTOCOLS = {
   anthropic: {
     api: "anthropic-messages",
     path: "anthropic",
-    compat: { sendSessionAffinityHeaders: true },
+    compat: {
+      sendSessionAffinityHeaders: true,
+      supportsMidConvoEffort: false,
+      supportsMidConvoToolChanges: false,
+    },
   },
   openai: { api: "openai-responses", path: "openai/v1" },
 };
+/** Pi providers whose requests the gateway passes through as they are, each
+ * under its own root (the build's descriptor names it): the provider's own
+ * client, paths and model IDs, with the gateway's origin and credential in
+ * place of the provider's. Kept in sync with `PASS_THROUGH` in `gateway.ts`. */
+const PASS_THROUGH = new Set(["databricks"]);
 /** A header name as the gateway compares it: ASCII lowercase, `_` as `-`. */
 const fold = (name) => name.toLowerCase().replaceAll("_", "-");
 /** Whether only Buzz may set `name` under the build's header profile: one
@@ -187,6 +200,16 @@ const GATEWAY_KEY = "buzz-gateway";
 /** The provider a gateway request is sent with: never listed or chosen. */
 const GATEWAY = "buzz-gateway";
 
+const GATEWAY_AUTH = {
+  apiKey: {
+    name: "Model gateway",
+    resolve: async () => ({
+      auth: { apiKey: GATEWAY_KEY },
+      source: "gateway",
+    }),
+  },
+};
+
 /** Sends a model of Pi's own providers to the gateway, with the gateway's
  * credential in place of the provider's. */
 function gatewayCatalog() {
@@ -195,15 +218,7 @@ function gatewayCatalog() {
     createProvider({
       id: GATEWAY,
       name: "Model gateway",
-      auth: {
-        apiKey: {
-          name: "Model gateway",
-          resolve: async () => ({
-            auth: { apiKey: GATEWAY_KEY },
-            source: "gateway",
-          }),
-        },
-      },
+      auth: GATEWAY_AUTH,
       models: [],
       api: {
         "anthropic-messages": anthropicMessagesApi(),
@@ -214,14 +229,88 @@ function gatewayCatalog() {
   return catalog;
 }
 
+/** A gateway-owned catalog for a pass-through provider: reuses the provider's
+ * protocol adapters and stream wrappers, but replaces its auth resolver with
+ * `GATEWAY_AUTH` so the provider cannot override `baseUrl` or inject workspace
+ * credentials or headers. */
+const passThroughCatalogs = new WeakMap();
+function passThroughCatalog(target, providerId) {
+  const provider = target.getProvider(providerId);
+  if (!provider) return undefined;
+  let catalog = passThroughCatalogs.get(provider);
+  if (!catalog) {
+    catalog = createModels();
+    catalog.setProvider({ ...provider, auth: GATEWAY_AUTH });
+    passThroughCatalogs.set(provider, catalog);
+  }
+  return catalog;
+}
+
+/** Per-request refusal hook for adapters that reject a custom `options.fetch`
+ * (notably `google-generative-ai`, whose SDK calls `globalThis.fetch`). */
+const refusalHook = new AsyncLocalStorage();
+let refusalFetchInstalled = false;
+function installRefusalFetch() {
+  if (refusalFetchInstalled) return;
+  refusalFetchInstalled = true;
+  const upstream = globalThis.fetch;
+  globalThis.fetch = async function gatewayRefusalFetch(input, init) {
+    const active = refusalHook.getStore();
+    const response = await upstream.call(this, input, init);
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : (input?.url ?? "");
+    if (active && url.startsWith(active.root) && refused(response))
+      await active.onRefused();
+    return response;
+  };
+}
+
+const unavailable = (model) =>
+  new Error(
+    `${model?.provider ?? "This provider"}/${model?.id ?? "this model"} isn't available through the model gateway. Choose an Anthropic, OpenAI or Databricks model in the agent's Identity tab.`,
+  );
+
+/** Whether the gateway takes `model`: one of Pi's built-in Anthropic or
+ * OpenAI ones, or a pass-through provider's. */
+export function gatewayTakes(model) {
+  const protocol = PROTOCOLS[model?.provider];
+  if (
+    protocol ? model.api !== protocol.api : !PASS_THROUGH.has(model?.provider)
+  )
+    throw unavailable(model);
+}
+
+/** `model`, a pass-through provider's, as the gateway serves it under
+ * `root`: the same model, its base's pathname under the gateway's root (any
+ * query or fragment is dropped intentionally), with `headers` cleared so a
+ * protocol adapter cannot re-inject provider headers after `composeGateway`. */
+export function passThroughModel(model, root) {
+  if (!PASS_THROUGH.has(model?.provider)) throw unavailable(model);
+  if (!root)
+    throw new Error(
+      `This gateway does not serve ${model.provider} models (missing the pi-${model.provider} upstream). Choose an Anthropic or OpenAI model in the agent's Identity tab.`,
+    );
+  let pathname;
+  try {
+    pathname = new URL(model.baseUrl).pathname;
+  } catch {
+    throw new Error(
+      `${model.provider}/${model.id} has no valid base URL for the model gateway.`,
+    );
+  }
+  const { headers: _headers, ...rest } = model;
+  return { ...rest, baseUrl: `${root}${pathname.replace(/\/+$/, "")}` };
+}
+
 /** `model`, one of Pi's built-in ones, as the gateway serves it under
  * `root`: its own ID, limits and protocol, at the gateway. */
 export function gatewayModel(model, root) {
   const protocol = PROTOCOLS[model?.provider];
-  if (!protocol || model.api !== protocol.api)
-    throw new Error(
-      `${model?.provider ?? "This provider"}/${model?.id ?? "this model"} isn't available through the model gateway. Choose an Anthropic or OpenAI model in the agent's Identity tab.`,
-    );
+  if (!protocol || model.api !== protocol.api) throw unavailable(model);
   return {
     ...model,
     provider: GATEWAY,
@@ -374,7 +463,7 @@ export function routeModels(models, gatewayOf, denied) {
           const caller = options.transformHeaders;
           const own = { ...options };
           for (const name of PROVIDER_ONLY) delete own[name];
-          return gateway[stream](gatewayModel(model, admitted.root), input, {
+          const routing = {
             ...own,
             transformHeaders: async (assembled) =>
               composeGateway(
@@ -393,7 +482,32 @@ export function routeModels(models, gatewayOf, denied) {
               if (refused(response)) await denied(revision);
               return response;
             },
-          });
+          };
+          // A pass-through provider's own protocol adapters send it, using a
+          // gateway-owned auth resolver so the provider's own credentials and
+          // baseUrl never apply. pi-ai's Google adapter rejects a custom
+          // `options.fetch` and calls `globalThis.fetch`, so refusal detection
+          // rides on `refusalHook` for that protocol.
+          if (PASS_THROUGH.has(model?.provider)) {
+            const root = admitted.passThrough?.[model.provider];
+            const routedModel = passThroughModel(model, root);
+            const catalog = passThroughCatalog(target, model.provider);
+            if (!catalog) throw unavailable(model);
+            if (routedModel.api === "google-generative-ai") {
+              installRefusalFetch();
+              const { fetch: _fetch, ...unfetched } = routing;
+              return refusalHook.run(
+                { root, onRefused: () => denied(revision) },
+                () => catalog[stream](routedModel, input, unfetched),
+              );
+            }
+            return catalog[stream](routedModel, input, routing);
+          }
+          return gateway[stream](
+            gatewayModel(model, admitted.root),
+            input,
+            routing,
+          );
         });
         return stream === name ? streamed : streamed.result();
       };
@@ -808,6 +922,7 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
           );
         }),
       ]).finally(() => clearTimeout(timer));
+      const adapted = [];
       for (const extension of extensions) {
         if (typeof extension?.name !== "string")
           throw new Error("An extension it returns has no name");
@@ -816,8 +931,15 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
           registry.snapshot().extension(extension.name)
         )
           throw new Error(`Another extension is named ${extension.name}`);
-        registry.install(extension);
-        installed.push(extension);
+        for (const wrap of extension.wraps ?? [])
+          if (wrap?.kind !== "tool" && wrap?.kind !== "section")
+            throw new Error(
+              `Extension ${extension.name} has a wrap without kind ("tool" or "section"); update it for Pi 1.6 (use wrapTool() or wrapSection())`,
+            );
+        const checked = compatExtension(extension);
+        registry.install(checked);
+        installed.push(checked);
+        adapted.push(checked);
       }
       if (!providers.every(isProvider))
         throw new Error(
@@ -830,7 +952,7 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
         throw new Error(
           `Provider ${empty.id} lists no models, and Buzz doesn't fetch a provider's models`,
         );
-      loaded.extensions.push(...extensions);
+      loaded.extensions.push(...adapted);
       loaded.providers.push(...providers);
     } catch (error) {
       for (const extension of installed) registry.uninstall(extension);
@@ -841,6 +963,65 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
     }
   }
   return loaded;
+}
+
+/** Adapts legacy Pi 1.5 untagged `beforeCompact` and `onYield` hook results to
+ * Pi 1.6's tagged shapes with a warning, so an outdated extension's veto or
+ * continuation is not silently ignored. */
+function compatExtension(extension) {
+  if (!extension.hooks?.length) return extension;
+  let changed = false;
+  const hooks = extension.hooks.map((registration) => {
+    const handlers = registration?.handlers;
+    if (!handlers || typeof handlers !== "object") return registration;
+    const { beforeCompact, onYield } = handlers;
+    if (typeof beforeCompact !== "function" && typeof onYield !== "function")
+      return registration;
+    changed = true;
+    const wrapped = Object.create(
+      Object.getPrototypeOf(handlers),
+      Object.getOwnPropertyDescriptors(handlers),
+    );
+    if (typeof beforeCompact === "function") {
+      let warned = false;
+      wrapped.beforeCompact = async function (...args) {
+        const result = await beforeCompact.apply(this, args);
+        if (!result || typeof result !== "object" || "kind" in result)
+          return result;
+        if (!warned) {
+          warned = true;
+          console.error(
+            `Pi extension ${extension.name} returned an untagged beforeCompact result; update it for Pi 1.6 ({ kind: "decline" } or { kind: "summary", summary })`,
+          );
+        }
+        if (result.decline === true) return { kind: "decline" };
+        if (typeof result.summary === "string")
+          return { kind: "summary", summary: result.summary };
+        return result;
+      };
+    }
+    if (typeof onYield === "function") {
+      let warned = false;
+      wrapped.onYield = async function (...args) {
+        const result = await onYield.apply(this, args);
+        if (!result || typeof result !== "object" || "kind" in result)
+          return result;
+        if (!warned) {
+          warned = true;
+          console.error(
+            `Pi extension ${extension.name} returned an untagged onYield result; update it for Pi 1.6 ({ kind: "continue", continue } or { kind: "tasks", tasks })`,
+          );
+        }
+        if ("continue" in result)
+          return { kind: "continue", continue: result.continue };
+        if (Array.isArray(result.tasks))
+          return { kind: "tasks", tasks: result.tasks };
+        return result;
+      };
+    }
+    return { ...registration, handlers: wrapped };
+  });
+  return changed ? { ...extension, hooks } : extension;
 }
 
 /** Whether a provider has what listing Pi's providers reads, which one made
@@ -1294,6 +1475,7 @@ export function serve({
           bundle: record.bundle,
           revision: admitted.revision,
           root: admitted.root,
+          passThrough: admitted.passThrough,
           profile: admitted.profile,
         };
       };
@@ -1836,7 +2018,7 @@ export function serve({
     if (gatewayTurn && !record) {
       // A model the gateway doesn't take binds nothing; an owner's
       // compaction keeps the model its conversation has.
-      if (!manual) gatewayModel((await choose(turn)).found, "");
+      if (!manual) gatewayTakes((await choose(turn)).found);
       const bound = await call("gateway", {
         op: "bind",
         agent: opened.agent,

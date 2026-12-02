@@ -43,7 +43,7 @@ it("owns only channel-backed doc routes, tools and panels while preserving separ
     expect(builtins.includes("note")).toBe(false);
     scope = ctx
       .extend({
-        pluginOwner: { id: "com.squareup.docs", revision: "bundled" },
+        pluginOwner: { id: "buzz.docs", revision: "bundled" },
       })
       .plugin({ inject, apply });
     await scope;

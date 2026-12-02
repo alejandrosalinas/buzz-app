@@ -731,7 +731,11 @@ fn validate_sidebar_payload(coordinate: &str, value: &serde_json::Value) -> Resu
                 .and_then(|v| v.as_object())
                 .ok_or_else(invalid)?;
             if coordinate == "channel-filter" {
-                if let Some(windows) = data.get("activeWindowSeconds") {
+                // Active's and Unreads' windows share one shape.
+                for windows in ["activeWindowSeconds", "unreadsWindowSeconds"]
+                    .iter()
+                    .filter_map(|field| data.get(*field))
+                {
                     let windows = windows.as_object().ok_or_else(invalid)?;
                     if windows.len() > choice_limit
                         || windows.iter().any(|(group, value)| {
@@ -1085,6 +1089,27 @@ impl IdentityHost {
             store: Box::new(OsStore),
             legacy: None,
         })))
+    }
+
+    /// Holds this identity's lock on another thread until the returned
+    /// sender sends or drops, so a test can stop `viewer()` partway.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, holding) = std::sync::mpsc::channel();
+        let identity = self.0.clone();
+        std::thread::spawn(move || {
+            let _held = identity.lock().unwrap();
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        holding.recv().unwrap();
+        release
+    }
+    /// How many handles share this identity: `viewer()` takes one while it waits.
+    #[cfg(test)]
+    pub(crate) fn handles(&self) -> usize {
+        Arc::strong_count(&self.0)
     }
 
     /// The saved key's public key, or `None` when secure storage confirms none.

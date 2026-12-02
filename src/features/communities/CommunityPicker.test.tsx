@@ -1315,6 +1315,31 @@ it("connects at once to a community the person asked to join from the app", asyn
   expect(t.select).not.toHaveBeenCalled();
 });
 
+it("an empty switcher says communities may be under another identity, and Check your identity opens Settings → Identity", async () => {
+  const h = harness();
+  h.update({ selected: null, memberships: [] });
+  rtlRender(
+    <CommunityPicker
+      communities={h.communities}
+      onOpenTarget={h.onOpenTarget}
+    />,
+    { wrapper: ToastProvider },
+  );
+  const user = userEvent.setup();
+  await user.click(switcher());
+  expect(screen.getByText(/Don’t see your communities\?/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Check your identity" }));
+  expect(h.onOpenTarget).toHaveBeenCalledExactlyOnceWith({
+    version: 1,
+    kind: "settings",
+    section: "identity",
+  });
+  // A saved community retires the hint.
+  h.update({ memberships: [{ id: primary, name: "Primary" }] });
+  await user.click(switcher());
+  expect(screen.queryByText(/Don’t see your communities\?/)).toBeNull();
+});
+
 it("labels the existing picker Communities only while no community is saved", async () => {
   const h = harness();
   h.update({ selected: null, memberships: [] });

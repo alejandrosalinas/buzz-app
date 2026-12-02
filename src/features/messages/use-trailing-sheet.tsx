@@ -83,9 +83,9 @@ export function useTrailingSheet(
   useLayoutEffect(() => {
     const element = scroller.current;
     const panel = sheet.current;
-    const frame = element?.offsetParent;
-    if (!hasTrailing || !element || !panel || !(frame instanceof HTMLElement))
-      return;
+    if (!hasTrailing || !element || !panel) return;
+    const frame = element.offsetParent;
+    if (!(frame instanceof HTMLElement)) return;
     if (typeof ResizeObserver === "undefined") return;
     const place = () => {
       const style = getComputedStyle(element);

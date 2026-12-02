@@ -100,6 +100,15 @@ pub struct ManagedEntry {
     #[serde(flatten)]
     pub plugin: ManagedPlugin,
     pub state: ManagedState,
+    /// Policy modes before unsigned automatic entries are reduced to review.
+    pub declared: ManagedModes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedModes {
+    pub install: Install,
+    pub update: Update,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -223,11 +232,19 @@ pub fn status(path: Result<PathBuf>, catalog: &Catalog, signer: Option<&str>) ->
                     .plugins
                     .into_iter()
                     .map(|mut plugin| {
+                        let declared = ManagedModes {
+                            install: plugin.install,
+                            update: plugin.update,
+                        };
                         if !signed {
                             advisory(&mut plugin);
                         }
                         let state = state(&plugin, catalog);
-                        ManagedEntry { plugin, state }
+                        ManagedEntry {
+                            plugin,
+                            state,
+                            declared,
+                        }
                     })
                     .collect(),
                 problems: policy.problems,
@@ -1386,6 +1403,10 @@ pub(crate) mod tests {
         assert_eq!(json["plugins"][0]["commit"], COMMIT);
         assert_eq!(json["plugins"][0]["install"], "recommend");
         assert_eq!(json["plugins"][0]["update"], "review");
+        assert_eq!(
+            json["plugins"][0]["declared"],
+            serde_json::json!({"install": "recommend", "update": "review"})
+        );
         assert_eq!(json["problems"], serde_json::json!([]));
         assert!(json.get("automatic").is_none());
     }
@@ -1467,8 +1488,12 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let url = "https://plugins.example/policy.json";
-        let v2 = policy(&[entry("acme.one").replacen('{', r#"{"install":"automatic","#, 1)])
-            .replacen(r#""version":1"#, r#""version":2"#, 1);
+        let v2 = policy(&[entry("acme.one").replacen(
+            '{',
+            r#"{"install":"automatic","update":"automatic","#,
+            1,
+        )])
+        .replacen(r#""version":1"#, r#""version":2"#, 1);
         let scratch = home.join("scratch.json");
         fs::write(&scratch, &v2).unwrap();
         let signer = crate::sign_policy(&scratch, &key).unwrap();
@@ -1489,6 +1514,10 @@ pub(crate) mod tests {
         };
         assert!(signed);
         assert_eq!(plugins[0].plugin.install, Install::Automatic);
+        assert_eq!(plugins[0].plugin.update, Update::Automatic);
+        let declared = plugins[0].declared;
+        assert_eq!(declared.install, Install::Automatic);
+        assert_eq!(declared.update, Update::Automatic);
 
         assert_eq!(store_packaged(home, url, v2.as_bytes(), None), Ok(true));
         assert!(!signature_path(&home.join(packaged_file_name(url))).exists());
@@ -1500,6 +1529,8 @@ pub(crate) mod tests {
         };
         assert!(!signed);
         assert_eq!(plugins[0].plugin.install, Install::Recommend);
+        assert_eq!(plugins[0].plugin.update, Update::Review);
+        assert_eq!(plugins[0].declared, declared);
 
         let other = "https://plugins.example/other.json";
         store_packaged(home, url, v2.as_bytes(), Some(&signature)).unwrap();

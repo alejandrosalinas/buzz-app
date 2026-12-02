@@ -1,4 +1,7 @@
-import { renderedProfileMentionParts } from "../messages/profile-mentions";
+import {
+  checkedHandle,
+  renderedProfileMentionParts,
+} from "../messages/profile-mentions";
 import { profileKey } from "../profiles/target";
 import type { ChannelMessage, Profile } from "./contracts";
 import type { CustomEmoji } from "./emoji";
@@ -16,7 +19,7 @@ export type ForwardSnapshot = Readonly<{
   content: string;
   workflow?: boolean;
   attachmentUrls?: readonly string[];
-  mentionLabels?: readonly { id: string; names: readonly string[] }[];
+  mentionLabels?: ChannelMessage["mentionLabels"];
   emoji?: readonly CustomEmoji[];
 }>;
 /** Freeze display bindings without creating notification recipients. */
@@ -73,7 +76,20 @@ function displayedMentionLabels(
     names.add(name);
     bindings.set(id, names);
   }
-  return [...bindings].map(([id, names]) => ({ id, names: [...names] }));
+  // A bound verified handle travels too, so it still outranks a namesake.
+  return [...bindings].map(([id, names]) => {
+    const handle =
+      row.mentionLabels?.find((label) => label.id === id)?.handle ??
+      checkedHandle(profiles?.get(id));
+    return {
+      id,
+      names: [...names],
+      ...(handle &&
+      [...names].some((name) => name.toLowerCase() === handle.toLowerCase())
+        ? { handle }
+        : {}),
+    };
+  });
 }
 /** Legacy cards predate separate sender uploads; all their media belongs to the copy. */
 export function snapshotAttachments(row: ChannelMessage) {
@@ -134,10 +150,13 @@ export function readForward(
       (!Array.isArray(value.mentionLabels) ||
         value.mentionLabels.length > 256 ||
         !value.mentionLabels.every(
-          (item: { id?: unknown; names?: unknown }) =>
+          (item: { id?: unknown; names?: unknown; handle?: unknown }) =>
             item &&
             typeof item.id === "string" &&
             hex.test(item.id) &&
+            (item.handle === undefined ||
+              (typeof item.handle === "string" &&
+                /^[a-z0-9._-]{1,64}$/.test(item.handle))) &&
             Array.isArray(item.names) &&
             item.names.length <= 16 &&
             item.names.every(

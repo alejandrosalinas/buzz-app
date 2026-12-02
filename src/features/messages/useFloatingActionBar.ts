@@ -291,9 +291,14 @@ export function useFloatingActionBar(
       false;
     const workspaceSelector = "[data-main-workspace], [data-panel-workspace]";
     const workspace = row.closest(workspaceSelector);
+    let workspaces: Element[] | undefined;
     let frame = 0;
     // Overlay state changes only through the attributes and nodes observed below.
     let blocked: boolean | undefined;
+    // Positioning hides the bar while its message is scrolled past the edge.
+    // Overlay changes fire on unrelated page edits, such as composer typing,
+    // so they must not reveal a row that positioning hid.
+    let placed = false;
     // Returns whether the row shows as revealed. Positioning defers that row
     // write until the bar is placed, so an offscreen frame writes nothing.
     const updateVisibility = (reveal = true) => {
@@ -310,11 +315,13 @@ export function useFloatingActionBar(
       blocked ??= behindActiveOverlay(row, menu);
       // The toolbar yields, but its popup must still identify the target message.
       const revealed = !blocked || ownsPopup;
-      if (reveal) row.toggleAttribute("data-actions-revealed", revealed);
+      if (reveal)
+        row.toggleAttribute("data-actions-revealed", revealed && placed);
       bar.style.visibility = blocked ? "hidden" : "";
       return revealed;
     };
     const hide = () => {
+      placed = false;
       row.removeAttribute("data-actions-revealed");
       contentBounds.current = null;
       if (bar.hasAttribute("popover")) bar.hidePopover?.();
@@ -331,7 +338,8 @@ export function useFloatingActionBar(
     // second workspace can cover this one, so skip the hit test without it.
     const covered = (anchor: DOMRect) => {
       if (!workspace) return false;
-      const workspaces = document.querySelectorAll(workspaceSelector);
+      if (!workspaces || workspaces.some((node) => !node.isConnected))
+        workspaces = [...document.querySelectorAll(workspaceSelector)];
       const x = Math.max(
         0,
         Math.min(
@@ -342,7 +350,7 @@ export function useFloatingActionBar(
       const y = Math.max(0, Math.min(anchor.top + 1, window.innerHeight - 1));
       // Hit testing every scroll frame is costly. Side-by-side workspaces
       // don't overlap, so test only where another one spans the point.
-      const overlapped = [...workspaces].some((other) => {
+      const overlapped = workspaces.some((other) => {
         if (other === workspace) return false;
         const rect = other.getBoundingClientRect();
         return (
@@ -463,6 +471,7 @@ export function useFloatingActionBar(
             : "right bottom";
       // The row's siblings observer would reschedule on every row write; an
       // unchanged toggle records no mutation.
+      placed = true;
       row.toggleAttribute("data-actions-revealed", rowRevealed);
       // Keep the pane header clickable as actions scroll beneath its edge.
       const hidden = viewport ? viewport.top - paintedTop : 0;
@@ -597,6 +606,7 @@ export function useFloatingActionBar(
     // hidden trigger as soon as its popup closes; coalesce only geometry work.
     const unobserveOverlays = observeOverlays(() => {
       blocked = undefined;
+      workspaces = undefined;
       updateVisibility();
       schedule();
     });

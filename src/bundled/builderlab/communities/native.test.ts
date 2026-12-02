@@ -120,6 +120,23 @@ it("signs in through the shared session and keeps its credential out of results"
   await expect(backend.auth()).resolves.toBeNull();
 });
 
+it("follows the session's sign-in server for its origin", () => {
+  const { session } = setup({});
+  let target: string | undefined;
+  const backend = createNativeBackend(
+    {
+      ...session,
+      get target() {
+        return target;
+      },
+    },
+    async () => {},
+  );
+  expect(backend.origin).toBe("https://app.builderlab.xyz");
+  target = "https://app.builderlabstaging.xyz/api/goose";
+  expect(backend.origin).toBe("https://app.builderlabstaging.xyz");
+});
+
 it("forwards only allowlisted fields to the configured Builderlab", async () => {
   const { backend, signIn, requests } = setup({
     ...signedIn,
@@ -302,12 +319,31 @@ it("does not sign a challenge issued to a session that has since ended", async (
   expect(sign).not.toHaveBeenCalled();
 });
 
-it("forwards a native signing refusal as an error", async () => {
+it("never signs a challenge for another site", async () => {
+  const sign = vi.fn();
   const { backend, signIn, requests } = setup(
     {
       ...signedIn,
       "/v1/buzz/nostr-identities/challenge": {
         body: { challenge_id: "x", origin: "https://example.com" },
+      },
+    },
+    { identity_sign_builderlab_binding: sign },
+  );
+  await signIn();
+  await expect(backend.send("bind")).rejects.toThrow(
+    "Builderlab returned a challenge for another site.",
+  );
+  expect(sign).not.toHaveBeenCalled();
+  expect(requests.some(({ url }) => url.endsWith("/verify"))).toBe(false);
+});
+
+it("forwards a native signing refusal as an error", async () => {
+  const { backend, signIn, requests } = setup(
+    {
+      ...signedIn,
+      "/v1/buzz/nostr-identities/challenge": {
+        body: { challenge_id: "x", origin: "https://app.builderlab.xyz" },
       },
     },
     {

@@ -29,8 +29,15 @@ export type {
   PagePreviewProps,
   PageSidebarProps,
   Pages,
+  QuickView,
+  QuickViewProps,
 } from "../features/pages/service";
 export type { Seen } from "../features/seen/service";
+export type {
+  TourKind,
+  TourDeclaration,
+  Tours,
+} from "../features/tours/service";
 export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
 export type { SubjectLift } from "../features/messages/subject-lift";
@@ -194,7 +201,10 @@ export type {
   NavigationScope,
   JsonValue,
 } from "../features/navigation/targets";
-export type { PageNavigation } from "../features/navigation/service";
+export type {
+  PageNavigation,
+  PageReloadHandler,
+} from "../features/navigation/service";
 
 export type {
   Notifications,

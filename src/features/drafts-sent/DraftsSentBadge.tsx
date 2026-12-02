@@ -13,8 +13,10 @@ export function DraftsSentBadge({ relay }: { relay: RelayData }) {
   const drafts = useDrafts(session);
   const { channels } = useChannelList(connection.session.channels);
   const count = session
-    ? drafts.entries.filter((entry) =>
-        listed(channels.find((channel) => channel.id === entry.channelId)),
+    ? drafts.entries.filter(
+        (entry) =>
+          !!entry.recipients ||
+          listed(channels.find((channel) => channel.id === entry.channelId)),
       ).length
     : 0;
   return count ? (

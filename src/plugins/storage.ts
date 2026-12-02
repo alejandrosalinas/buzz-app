@@ -1,3 +1,4 @@
+import { LEGACY_PLUGIN_ID, PLUGIN_ID } from "../bundled/docs/links";
 import { migrateAgentFlag } from "./migrate-agent-flag";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
@@ -47,6 +48,10 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
           )
         ) {
           Object.assign(flags, value.enabled);
+          if (flags[LEGACY_PLUGIN_ID] !== undefined) {
+            flags[PLUGIN_ID] ??= flags[LEGACY_PLUGIN_ID];
+            delete flags[LEGACY_PLUGIN_ID];
+          }
           if (value.version === 2) {
             migrateAgentFlag(flags);
           }

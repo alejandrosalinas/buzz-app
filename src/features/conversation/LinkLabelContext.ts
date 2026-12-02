@@ -1,4 +1,5 @@
 import { createContext, type ReactNode } from "react";
+import type { RelaySession } from "../relay/session";
 
 /** Optional host-resolved display label; presentation never resolves a destination. */
 export const LinkLabelContext = createContext<string | undefined>(undefined);
@@ -14,6 +15,11 @@ export const LinkChannelKindContext = createContext<
 /** Whether the link is live in a message, rather than a composer decoration or
  * preview: a renderer that reads anything for its link does so only then. */
 export const LinkInteractiveContext = createContext(true);
+
+/** The reader of a live message, for bundled renderers that resolve a label. */
+export const LinkSessionContext = createContext<RelaySession | undefined>(
+  undefined,
+);
 
 /** Sets the host anchor's description, such as a pull request's state, so a
  * renderer's status reaches assistive technology without joining the link's

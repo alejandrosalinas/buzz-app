@@ -5,6 +5,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -13,6 +14,7 @@ import { StrictMode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
+import { useMissingThreadRoot } from "./missing-thread-roots";
 import { selectNewestMessage } from "./message-selection";
 import type { MessageRowProps } from "./MessageRow";
 import type { MessageComposerProps } from "./MessageComposer";
@@ -505,6 +507,39 @@ it("starts a single older page after scrolling through 80% of loaded history, ca
   h.scroll(2400);
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
 });
+it("reads the next older page for a first window shorter than the screen, measuring again only after its rows or geometry change", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  const reads = vi.mocked(
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight")
+      ?.get as () => number,
+  );
+  h.render();
+  // A window taller than the screen is no demand for another page, and
+  // commits that leave its rows alone do not lay them out again to say so.
+  reads.mockClear();
+  for (let i = 0; i < 5; i++) h.rerenderProps();
+  expect(reads).not.toHaveBeenCalled();
+  expect(h.view.loadMore).not.toHaveBeenCalled();
+  // A window that becomes shorter than the screen is, even when only its
+  // geometry changed in a commit that the resize observer reports after it.
+  h.resize(900);
+  h.rerenderProps();
+  h.deliverResize();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
+});
+it("measures a first older window that has no root yet", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  h.snapshot.root = undefined;
+  h.resize(900);
+  h.render();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
+});
 it("counts live arrivals on Jump to latest for strict threads while older pages remain unloaded, after resumed rows settle", () => {
   const h = messagesHarness();
   const initial = {
@@ -824,6 +859,38 @@ it.each([false, true])(
     expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();
   },
 );
+it("confirms a root missing only when the relay answered without it", () => {
+  const h = messagesHarness();
+  Object.assign(h.session, { scope: "missing-root-scope" });
+  const missing = renderHook(() =>
+    useMissingThreadRoot("missing-root-scope", "channel", row.id),
+  );
+  try {
+    h.snapshot.root = undefined;
+    h.snapshot.status = "loading";
+    h.render();
+    expect(missing.result.current).toBe(false);
+    // A read that failed proves nothing about the root.
+    h.snapshot.status = "error";
+    h.snapshot.error = "Relay unavailable";
+    h.render();
+    expect(missing.result.current).toBe(false);
+    h.snapshot.error = "The selected message is unavailable.";
+    h.snapshot.missing = true;
+    h.render();
+    expect(screen.getByText("Original message unavailable.")).toBeVisible();
+    expect(missing.result.current).toBe(true);
+    // A later read that finds it clears the record.
+    h.snapshot.status = "ready";
+    h.snapshot.error = undefined;
+    h.snapshot.missing = undefined;
+    h.snapshot.root = row;
+    h.render();
+    expect(missing.result.current).toBe(false);
+  } finally {
+    missing.unmount();
+  }
+});
 it("scopes its reading leases to its thread while the original is unavailable", () => {
   const h = messagesHarness();
   h.resize(600);
@@ -997,7 +1064,6 @@ function unreadReplies(h: ReturnType<typeof messagesHarness>) {
         through === undefined
           ? unread.has(id)
           : (asOf.get(through)?.has(id) ?? false),
-      forced: false,
     }),
     threadReadThrough: () => read.through,
   });
@@ -3784,4 +3850,85 @@ it("reveals a completed step selected by an exact thread link", async () => {
   expect(
     screen.getByRole("button", { name: /Collapse activity history/ }),
   ).toBeVisible();
+});
+
+it("anchors older pages on a visible top-level reply when an earlier branch is expanded", () => {
+  const h = messagesHarness();
+  const branchParent = {
+    ...row,
+    id: "reply-branch",
+    content: "branch parent",
+    createdAt: 10,
+    createdAtMs: 10_000,
+    threadRootId: row.id,
+    replyParentId: row.id,
+  };
+  const branchChild = {
+    ...row,
+    id: "reply-child",
+    content: "branch child",
+    createdAt: 11,
+    createdAtMs: 11_000,
+    threadRootId: row.id,
+    replyParentId: branchParent.id,
+  };
+  const topLevel = {
+    ...row,
+    id: "reply-top",
+    content: "top level reply",
+    createdAt: 12,
+    createdAtMs: 12_000,
+    threadRootId: row.id,
+    replyParentId: row.id,
+  };
+  const olderReply = {
+    ...row,
+    id: "reply-older",
+    content: "older reply",
+    createdAt: 5,
+    createdAtMs: 5_000,
+    threadRootId: row.id,
+    replyParentId: row.id,
+  };
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  h.snapshot.replies = [branchParent, branchChild, topLevel];
+  const section = h.render();
+
+  fireEvent.click(
+    within(section).getByRole("button", { name: "View 1 reply" }),
+  );
+  expect(within(section).getByText("branch child")).toBeVisible();
+
+  let shifted = 0;
+  const rect = (top: number, height: number) =>
+    new DOMRect(0, top, 400, height);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      if (this === h.element) return rect(0, 600);
+      if (this.tagName === "OL") return rect(-400 + shifted, 1200);
+      const id =
+        this.dataset.messageId ??
+        (this.tagName === "LI"
+          ? this.querySelector<HTMLElement>("[data-message-id]")?.dataset
+              .messageId
+          : undefined);
+      if (id === olderReply.id) return rect(-700 + shifted, 300);
+      if (id === branchParent.id)
+        return rect(-400 + shifted, this.tagName === "LI" ? 300 : 120);
+      if (id === branchChild.id) return rect(-250 + shifted, 100);
+      if (id === topLevel.id) return rect(100 + shifted, 120);
+      return rect(-500, 80);
+    },
+  );
+
+  fireEvent.wheel(section, { deltaY: -1 });
+  h.scroll(500);
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+
+  shifted = 300;
+  h.resize(4300);
+  h.snapshot.replies = [olderReply, branchParent, branchChild, topLevel];
+  h.render();
+  expect(h.element.scrollTop).toBe(800);
 });

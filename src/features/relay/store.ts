@@ -643,12 +643,13 @@ export function createChannelStore(
           (state.ceiling === undefined || event.created_at < state.ceiling));
       // Notices read beside a head wait for a page to land (see `adoptHead`).
       const notices = state.floor === undefined ? [] : state.notices.values();
-      const combined = new Map(
-        [...state.events, ...notices, ...state.traffic.values()]
-          .filter(shown)
-          .map((event) => [event.id, event as import("./events").EventData]),
-      );
-      const ids = new Set(combined.keys());
+      const combined = new Map<string, import("./events").EventData>();
+      for (const source of [state.events, notices, state.traffic.values()])
+        for (const event of source)
+          if (shown(event))
+            combined.set(event.id, event as import("./events").EventData);
+      const ownIds = new Set<string>();
+      const known = (id: string) => combined.has(id) || ownIds.has(id);
       const outbox = local?.snapshot() ?? [];
       // An unconfirmed send's row is the only place that offers Retry. Only
       // rows the outbox still holds need the exemption.
@@ -672,12 +673,12 @@ export function createChannelStore(
             (tag) => tag[0] === "h" && tag[1] === state.channelId,
           )
         )
-          ids.add(item.event.id);
+          ownIds.add(item.event.id);
       const operations = own.filter((item) =>
         item.event.tags.some(
           (tag) =>
             (tag[0] === "h" && tag[1] === state.channelId) ||
-            (tag[0] === "e" && ids.has(tag[1] ?? "")),
+            (tag[0] === "e" && known(tag[1] ?? "")),
         ),
       );
       for (const item of operations) {
@@ -839,11 +840,15 @@ export function createChannelStore(
   async function fetchProfiles(
     rows: readonly ChannelMessage[],
     warmChannelId?: string,
+    liveDelivered = false,
   ) {
     try {
       const ids = rows.flatMap(rowProfileIds);
       relayDebug("profiles warm", ids.length, "ids");
-      await directory.queries.ensure(ids, "background", { withStatuses: true });
+      await directory.queries.ensure(ids, "background", {
+        withStatuses: true,
+        live: liveDelivered,
+      });
       if (!disposed && intent) prepareMedia(intent);
       // Profiles are the prerequisite for resolving a channel's avatar URLs.
       if (!disposed && warmChannelId) prepareWarmMedia(warmChannelId);
@@ -1802,14 +1807,14 @@ export function createChannelStore(
     events: readonly RelayEvent[],
     own: ReadonlySet<string> = new Set(),
   ) {
+    let counted = 0;
+    for (const event of events)
+      if (channelRowKind(event.kind) && !own.has(event.id)) counted++;
+    if (counted <= maxHistoryRows && listByteSize(events) <= maxHistoryBytes)
+      return events;
     const rows = events
       .filter((event) => channelRowKind(event.kind) && !own.has(event.id))
       .sort(newestFirst);
-    if (
-      rows.length <= maxHistoryRows &&
-      listByteSize(events) <= maxHistoryBytes
-    )
-      return events;
     const retain = (kept: readonly RelayEvent[]) =>
       retainAbout(events, new Set([...own, ...kept.map((event) => event.id)]));
     let kept = rows.slice(0, maxHistoryRows);
@@ -4717,7 +4722,7 @@ export function createChannelStore(
     }
   });
   /** Verified traffic shares the same fold as reads and local intent. Window bounds remain read-owned. */
-  function accept(events: readonly RelayEvent[]) {
+  function accept(events: readonly RelayEvent[], liveDelivered = false) {
     if (disposed || !transport) return;
     const generation = epoch;
     const changedChannels = new Set(
@@ -4756,13 +4761,14 @@ export function createChannelStore(
       if (disposed || generation !== epoch) return;
       if (!authorized(state.channelId)) continue;
       const ids = new Set(state.events.map((event) => event.id));
-      const incomingIds = new Set(ids);
+      const incomingIds = new Set<string>();
       const incoming: RelayEvent[] = [];
       let changed = true;
-      while (changed && incomingIds.size < ids.size + events.length) {
+      while (changed && incomingIds.size < events.length) {
         changed = false;
         for (const event of events) {
           if (
+            ids.has(event.id) ||
             incomingIds.has(event.id) ||
             !(
               channelRowKind(event.kind) ||
@@ -4774,7 +4780,8 @@ export function createChannelStore(
             !event.tags.some(
               (tag) =>
                 (tag[0] === "h" && tag[1] === state.channelId) ||
-                (tag[0] === "e" && incomingIds.has(tag[1] ?? "")),
+                (tag[0] === "e" &&
+                  (ids.has(tag[1] ?? "") || incomingIds.has(tag[1] ?? ""))),
             )
           )
             continue;
@@ -4804,13 +4811,16 @@ export function createChannelStore(
         ? merged
         : trimOldest(state, merged, localIds);
       const trimmed = retained.length < merged.length;
-      const retainedIds = new Set(retained.map((event) => event.id));
-      if (trimmed) {
+      const retainedIds = trimmed
+        ? new Set(retained.map((event) => event.id))
+        : undefined;
+      if (retainedIds) {
         for (const id of state.traffic.keys())
           if (!retainedIds.has(id)) state.traffic.delete(id);
       }
       for (const event of incoming)
-        if (retainedIds.has(event.id)) state.traffic.set(event.id, event);
+        if (!retainedIds || retainedIds.has(event.id))
+          state.traffic.set(event.id, event);
       state.events = retained;
       setWindow(
         state,
@@ -4819,7 +4829,12 @@ export function createChannelStore(
           : {},
       );
       if (disposed || generation !== epoch) return;
-      void fetchProfiles(state.snapshot.rows.slice(-12));
+      // Live events reach everyone at once. Spread the resulting profile reads.
+      void fetchProfiles(
+        state.snapshot.rows.slice(-12),
+        undefined,
+        liveDelivered,
+      );
     }
     for (const channelId of changedChannels) {
       const tail = tails.peek(channelId);

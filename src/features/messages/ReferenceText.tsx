@@ -1,3 +1,4 @@
+import { checkedHandle } from "./profile-mentions";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { AtIcon, RobotIcon } from "../../shared/design-system/icons/index";
@@ -13,6 +14,25 @@ import { profileKey } from "../profiles/target";
 import styles from "../../shared/InlineReference.module.css";
 
 const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
+/** Each directory snapshot's verified usernames, with how many people hold
+ * each, built once per snapshot rather than once per chip. */
+const handleHolders = new WeakMap<
+  ReadonlyMap<string, Profile>,
+  ReadonlyMap<string, number>
+>();
+function holdersOf(profiles: ReadonlyMap<string, Profile>) {
+  let holders = handleHolders.get(profiles);
+  if (!holders) {
+    const counts = new Map<string, number>();
+    for (const profile of profiles.values()) {
+      const username = profile.verified?.username;
+      if (username) counts.set(username, (counts.get(username) ?? 0) + 1);
+    }
+    handleHolders.set(profiles, counts);
+    holders = counts;
+  }
+  return holders;
+}
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /** A mention chip's contents. The icon stays with the first character, so a
@@ -50,9 +70,15 @@ export function ProfileMention({
   viewer,
   resolveName,
   onOpen,
+  signed = false,
+  handles,
 }: {
   text: string;
   target: string;
+  /** Bound from signed prose, not an explicit profile link. */
+  signed?: boolean;
+  /** Verified handles a frozen copy carries, ahead of live profiles. */
+  handles?: ReadonlyMap<string, string> | undefined;
   profiles: ReadonlyMap<string, Profile>;
   agents: AgentLibrary["identities"];
   viewer: string | undefined;
@@ -64,9 +90,36 @@ export function ProfileMention({
     !!key &&
     (agents.some((entry) => entry.pubkey === key) ||
       !!profiles.get(key)?.isAgent);
-  // A namesake-qualified span shows its name; its target is the key.
+  // A namesake-qualified span shows its name; its target is the key. Signed
+  // prose naming a handle this device verified for the key reads as written,
+  // unless someone else known holds that handle too: then the resolved name
+  // tells them apart. A handle only a forward claims is the forwarder's
+  // word, so it never labels the key; the key's own name does.
   const shown = text.slice(1).replace(/ \([a-f0-9]{64}\)$/i, "");
-  const label = key ? resolveName(key, shown) : shown;
+  const handle = shown.toLowerCase();
+  const verified = !!key && checkedHandle(profiles.get(key)) === handle;
+  const asWritten =
+    signed &&
+    verified &&
+    shown === text.slice(1) &&
+    // The holder counts once; anyone else known with the handle shares it.
+    (holdersOf(profiles).get(handle) ?? 0) <= 1;
+  const claimed = !!key && !verified && handles?.get(key) === handle;
+  // A username only cached here may be stale, so it isn't the fallback name.
+  const unchecked =
+    !!key && !verified && profiles.get(key)?.verified?.username === handle;
+  const label = !key
+    ? shown
+    : asWritten
+      ? shown
+      : resolveName(
+          key,
+          claimed
+            ? key.slice(0, 10)
+            : unchecked
+              ? (profiles.get(key)?.name ?? shown)
+              : shown,
+        );
   const Mention = onOpen ? "button" : "span";
   // Selection copy reads the identity and the whole label (selection-copy.ts).
   return (

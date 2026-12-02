@@ -343,3 +343,31 @@ it("refolds a relayed row when the named agent's verified owner changes", () => 
   owner = alice.pubkey;
   expect(view.reconcile([relayed], [])[0]?.relayedFrom?.verified).toBe(true);
 });
+
+it("refolds a row whose author's verified owner changes, and forgets rows that left", () => {
+  let owner: string | undefined;
+  const view = new MessageProjection(
+    channel,
+    relay.pubkey,
+    createRelayProfiler(),
+    undefined,
+    undefined,
+    (pubkey) => (pubkey === bob.pubkey ? owner : undefined),
+  );
+  const kept = message(bob, channel, "kept", 10);
+  const gone = message(alice, channel, "gone", 11);
+  expect(view.reconcile([kept, gone], []).map((row) => row.id)).toEqual([
+    kept.id,
+    gone.id,
+  ]);
+  const before = view.reconcile([kept, gone], []);
+  owner = alice.pubkey;
+  const after = view.reconcile([kept, gone], []);
+  expect(after[0]).not.toBe(before[0]);
+  expect(after[1]).toBe(before[1]);
+  expect(view.reconcile([kept], []).map((row) => row.id)).toEqual([kept.id]);
+  expect(view.reconcile([kept, gone, gone], []).map((row) => row.id)).toEqual([
+    kept.id,
+    gone.id,
+  ]);
+});

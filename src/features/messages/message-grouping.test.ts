@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
 import {
   continuesMessageGroup,
+  newestRow,
   publicMessageNeighbor,
 } from "./message-grouping";
 
@@ -113,3 +114,11 @@ it.each([-1, 1] as const)(
     );
   },
 );
+
+it("finds the newest row that passes, or none", () => {
+  const rows = ["a", "b", "c"].map((id) => ({ ...first, id }));
+  expect(newestRow(rows, () => true)?.id).toBe("c");
+  expect(newestRow(rows, (row) => row.id !== "c")?.id).toBe("b");
+  expect(newestRow(rows, () => false)).toBeUndefined();
+  expect(newestRow([], () => true)).toBeUndefined();
+});

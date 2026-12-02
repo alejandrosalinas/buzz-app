@@ -570,6 +570,46 @@ it("prefills an invite but requires explicit discovery and claim before membersh
   expect(communities.joined).not.toHaveBeenCalled();
 });
 
+it("asking for an invite code says who is signed in, with a way to Settings → Identity in case it's the wrong identity", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const route = String(url).split("/").at(-1);
+      if (route === "register") return Response.json({ id: "x" });
+      if (route === "info")
+        return Response.json({ name: "Fixture", membershipRequired: true });
+      throw new Error(`Unexpected request: ${url}`);
+    }),
+  );
+  const communities = {
+    snapshot: () => ({
+      status: "ready",
+      relayAvailable: true,
+      profile: { name: "Fern", picture: "" },
+      viewer: "ab".repeat(32),
+    }),
+    joined: vi.fn(),
+  } as unknown as Communities;
+  const onIdentity = vi.fn();
+  render(
+    <CommunityDialog
+      communities={communities}
+      mode="join"
+      close={() => {}}
+      onIdentity={onIdentity}
+      invite={{ community: "https://relay.example", code: "v2.abc" }}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByLabelText("Invite code");
+  expect(screen.getByText("Fern")).toBeVisible();
+  expect(screen.getByText("npub14w46h…4w4scf6zts")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Check your identity" }));
+  expect(onIdentity).toHaveBeenCalledTimes(1);
+  expect(communities.joined).not.toHaveBeenCalled();
+});
+
 /** A signed-in account whose server hosts relay.example (`federatedFixture`). */
 async function signedInAccount() {
   const h = federatedFixture();

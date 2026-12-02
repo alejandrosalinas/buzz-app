@@ -93,6 +93,11 @@ export type Panel = Readonly<{
     label: string;
     eligible(channel: ChannelSummary, session: RelaySession): boolean;
   }>;
+  /** Optional context menu action for links to this panel. */
+  linkMenu?: Readonly<{
+    label: string;
+    icon?: ComponentType;
+  }>;
   /**
    * Channel launchers default to the bottom drawer; side reuses the companion
    * column; tab opens a tab in the channel's side pane beside its threads.
@@ -242,6 +247,22 @@ export class PanelsService extends Service implements Panels {
       throw new Error(
         "A channel menu launcher needs a label and eligibility predicate",
       );
+    const { linkMenu, ...definition } = panel;
+    let menuAction: Panel["linkMenu"];
+    if (linkMenu !== undefined) {
+      const { label, icon } = linkMenu ?? {};
+      if (
+        typeof label !== "string" ||
+        !label.trim() ||
+        [...label].length > 120 ||
+        /[\p{Cc}\p{Bidi_Control}]/u.test(label) ||
+        (icon !== undefined && typeof icon !== "function")
+      )
+        throw new Error(
+          "A link menu action needs a short, plain-text label and optional icon component",
+        );
+      menuAction = Object.freeze({ label, ...(icon && { icon }) });
+    }
     if (
       panel.channelPlacement !== undefined &&
       panel.channelPlacement !== "bottom" &&
@@ -259,7 +280,8 @@ export class PanelsService extends Service implements Panels {
     )
       throw new Error("A panel's deferUntilShown must be a boolean");
     this.panels.register(this.ctx, {
-      ...panel,
+      ...definition,
+      ...(menuAction && { linkMenu: menuAction }),
       ...(panel.launcher && { launcher: Object.freeze({ ...panel.launcher }) }),
       ...(panel.channelMenu && {
         channelMenu: Object.freeze({ ...panel.channelMenu }),

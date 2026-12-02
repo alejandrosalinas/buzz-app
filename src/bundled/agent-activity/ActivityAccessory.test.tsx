@@ -672,9 +672,10 @@ it("dismisses only that agent's error on this message, without changing other wo
       }),
     );
     expect(
-      screen.getByText("Provider unavailable after a long and detailed reason")
-        .parentElement,
-    ).toHaveAttribute("data-error");
+      screen
+        .getByText("Provider unavailable after a long and detailed reason")
+        .closest("[data-error]"),
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Dismiss error from Bubbles" }),
     ).toBeNull();

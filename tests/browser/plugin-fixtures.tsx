@@ -5,7 +5,13 @@ import { trailingBrief, trailingCard } from "./trailing-fixture";
 import { AsideWidget, type AsideSize } from "./aside-fixture";
 import * as shortcutCounter from "../../examples/plugins/shortcut-counter/plugin.js";
 import shortcutManifest from "../../examples/plugins/shortcut-counter/manifest.json";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { flushSync } from "react-dom";
 import type { BundledPlugin } from "../../src/plugins/manager";
 import type { Navigation } from "../../src/features/navigation/controller";
@@ -13,6 +19,7 @@ import type { PageProps } from "../../src/features/pages/service";
 import type { PageNavigation } from "../../src/features/navigation/service";
 import type { PageTabTarget } from "../../src/features/conversation/contracts";
 import type { RelayData } from "../../src/features/relay/service";
+import { ModelPicker } from "../../src/features/agents/ModelPicker";
 import { PanelSubview } from "../../src/features/panels/PanelSubview";
 import { FolderOpenIcon } from "../../src/shared/design-system/icons";
 import type { PanelProps } from "../../src/features/panels/service";
@@ -20,9 +27,26 @@ import type { NotificationInput } from "../../src/features/notifications/service
 
 function DrillInFixture({ target, context }: PanelProps) {
   const [log, setLog] = useState(false);
+  const [model, setModel] = useState("");
   return (
     <>
       <p>Wrong match</p>
+      {target.endsWith("/model-settings") && (
+        <div style={{ padding: "14rem 0 20rem" }}>
+          <ModelPicker
+            models={Array.from({ length: 9 }, (_, i) => ({
+              id: `gpt-6.${i}`,
+              label: `GPT-6.${i} Codex`,
+              description:
+                "Fast, go-to model for coding and everyday work, with extra context.",
+            }))}
+            value={model}
+            defaultModel="gpt-6.2"
+            defaultLabel="Codex default"
+            onChange={setModel}
+          />
+        </div>
+      )}
       <input aria-label="Panel draft" defaultValue="" />
       <button
         type="button"
@@ -74,6 +98,12 @@ declare global {
     fixtureRelay?: RelayData;
     revocationProbe?: "complete" | "resolve";
     revocationAccepted?: boolean;
+    fixtureMessageLinks?: {
+      mode: "match" | "decline" | "fail" | "invalid" | "hold";
+      seen: unknown[];
+      signal?: AbortSignal;
+      release?: () => void;
+    };
   }
 }
 declare module "@deepseek-ai/cordis" {
@@ -143,7 +173,71 @@ const fill = (background: string, zIndex?: number) => () => (
   <div style={{ position: "absolute", inset: 0, background, zIndex }} />
 );
 
+function MessageDestinationDraft({ companion }: Pick<PageProps, "companion">) {
+  const [note, setNote] = useState("");
+  return (
+    <>
+      <p>Contributed message destination</p>
+      <input
+        aria-label="Destination draft"
+        value={note}
+        onChange={(event) => setNote(event.currentTarget.value)}
+      />
+      {companion}
+    </>
+  );
+}
+
 export const fixturePlugins: readonly BundledPlugin[] = [
+  {
+    manifest: {
+      id: "fixture.message-link",
+      name: "Message link fixture",
+      apiVersion: 1,
+    },
+    enabledByDefault: false,
+    module: {
+      inject: ["pages"],
+      apply(ctx) {
+        const control: NonNullable<Window["fixtureMessageLinks"]> = {
+          mode: "match",
+          seen: [],
+        };
+        window.fixtureMessageLinks = control;
+        ctx.pages.register({
+          id: "message",
+          title: "Message link fixture",
+          companion: true,
+          component: function MessageDestination({ companion, navigation }) {
+            const target = navigation?.target;
+            const messageId = target?.kind === "page" && target.route?.params;
+            if (typeof messageId !== "string")
+              return <p role="alert">This message address is invalid.</p>;
+            return (
+              <MessageDestinationDraft key={messageId} companion={companion} />
+            );
+          },
+          route: {
+            version: 1,
+            validate: (params) => typeof params === "string",
+            async resolveMessageLink(link, signal) {
+              control.seen.push(link);
+              control.signal = signal;
+              if (control.mode === "decline") return undefined;
+              if (control.mode === "fail")
+                throw new Error("Fixture declined with error");
+              if (control.mode === "invalid") return { scope: null };
+              if (control.mode === "hold")
+                await new Promise<void>((release) => {
+                  control.release = release;
+                });
+              return link.messageId;
+            },
+          },
+        });
+      },
+    },
+  },
   soloRegionFixture,
   {
     manifest: {
@@ -802,6 +896,101 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           title: "Tracker previews",
           group: "Plugins",
           component: TrackerSetup,
+        });
+      },
+    },
+  },
+  {
+    manifest: {
+      id: "fixture.surface-reload",
+      name: "Reload fixture",
+      apiVersion: 1,
+    },
+    enabledByDefault: false,
+    module: {
+      inject: ["pages"],
+      apply(ctx) {
+        let counts = { first: 0, second: 0 };
+        const listeners = new Set<() => void>();
+        const subscribe = (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        };
+        const bump = (which: keyof typeof counts) => {
+          counts = { ...counts, [which]: counts[which] + 1 };
+          for (const listener of [...listeners]) listener();
+        };
+        function ReloadSurface({
+          which,
+          title,
+          navigation,
+        }: {
+          which: keyof typeof counts;
+          title: string;
+          navigation?: PageNavigation;
+        }) {
+          const snapshot = useSyncExternalStore(subscribe, () => counts);
+          const [consume, setConsume] = useState(true);
+          const [draft, setDraft] = useState("");
+          const consumeRef = useRef(consume);
+          consumeRef.current = consume;
+          useEffect(
+            () =>
+              navigation?.onReload?.(() => {
+                if (!consumeRef.current) return false;
+                bump(which);
+                return true;
+              }),
+            [navigation, which],
+          );
+          return (
+            <section>
+              <h1>{title}</h1>
+              <output>
+                {`First reloads: ${snapshot.first}; Second reloads: ${snapshot.second}`}
+              </output>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={consume}
+                  onChange={(event) => setConsume(event.target.checked)}
+                />
+                Handle reload
+              </label>
+              <label>
+                {`${title} draft`}
+                <input
+                  aria-label={`${title} draft`}
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                />
+              </label>
+            </section>
+          );
+        }
+        ctx.pages.register({
+          id: "first",
+          title: "Reload surface A",
+          primary: true,
+          component: ({ navigation }) => (
+            <ReloadSurface
+              which="first"
+              title="Reload surface A"
+              navigation={navigation}
+            />
+          ),
+        });
+        ctx.pages.register({
+          id: "second",
+          title: "Reload surface B",
+          primary: true,
+          component: ({ navigation }) => (
+            <ReloadSurface
+              which="second"
+              title="Reload surface B"
+              navigation={navigation}
+            />
+          ),
         });
       },
     },

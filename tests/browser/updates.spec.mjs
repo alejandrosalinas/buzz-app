@@ -17,7 +17,13 @@ const READY = "Update ready. Restart Buzz to install";
 // them, as Tauri's ACL does.
 async function nativeUpdater(
   page,
-  { checkResults, installErrors = [], restartErrors = [], holdChecks = false },
+  {
+    checkResults,
+    installErrors = [],
+    restartErrors = [],
+    holdChecks = false,
+    channels = null,
+  },
 ) {
   const capability = JSON.parse(
     await readFile(
@@ -29,7 +35,14 @@ async function nativeUpdater(
     typeof permission === "string" ? permission : permission.identifier,
   );
   await page.addInitScript(
-    ({ granted, checkResults, installErrors, restartErrors, holdChecks }) => {
+    ({
+      granted,
+      checkResults,
+      installErrors,
+      restartErrors,
+      holdChecks,
+      channels,
+    }) => {
       window.isTauri = true;
       window.updaterCalls = [];
       window.checkResults = checkResults;
@@ -51,6 +64,7 @@ async function nativeUpdater(
           if (command === "plugin:app|version") return "1.0.0";
           if (command === "get_build_identity")
             return { revision: "b".repeat(64), state: "clean" };
+          if (command === "update_channels") return channels;
           if (command === "deep_link_take") return [];
           if (command === "deep_link_watch") return;
           if (command === "plugin_catalog")
@@ -69,18 +83,27 @@ async function nativeUpdater(
           if (command === "app_agent_state_set") return;
           if (command === "credential_pairing_communities") return;
           const plugin = /^plugin:(updater|resources)\|(\w+)$/.exec(command);
-          if (!plugin && command !== "update_restart")
+          if (
+            !plugin &&
+            command !== "update_restart" &&
+            command !== "update_channel_check"
+          )
             throw new Error(`Unexpected command ${command}`);
           window.updaterCalls.push({ command, args });
           const [, name, action] = plugin ?? [];
           const permission = plugin
             ? `${name === "resources" ? "core:" : ""}${name}:allow-${action.replaceAll("_", "-")}`
-            : "allow-update-restart";
+            : command === "update_channel_check"
+              ? "allow-update-channel-check"
+              : "allow-update-restart";
           if (!granted.includes(permission))
             throw new Error(
               `${command} not allowed. Permissions: ${permission}`,
             );
-          if (command === "plugin:updater|check") {
+          if (
+            command === "plugin:updater|check" ||
+            command === "update_channel_check"
+          ) {
             if (
               holdChecks &&
               window.updaterCalls.filter((call) => call.command === command)
@@ -110,7 +133,14 @@ async function nativeUpdater(
         },
       };
     },
-    { granted, checkResults, installErrors, restartErrors, holdChecks },
+    {
+      granted,
+      checkResults,
+      installErrors,
+      restartErrors,
+      holdChecks,
+      channels,
+    },
   );
 }
 
@@ -125,6 +155,61 @@ async function openUpdates(page, app) {
 
 const commands = (page) =>
   page.evaluate(() => window.updaterCalls.map((call) => call.command));
+
+// Covers real Settings/Select, updater IPC and the top-bar action together.
+// Storage failures and stale-result permutations stay in owner tests.
+test("the channel picker retires the old update action and restores its saved choice", async ({
+  page,
+  app,
+}) => {
+  await nativeUpdater(page, {
+    checkResults: [null, true],
+    channels: {
+      default: "stable",
+      channels: [
+        { id: "stable", label: "Stable" },
+        { id: "beta", label: "Beta" },
+      ],
+    },
+  });
+  const status = await openUpdates(page, app);
+  const picker = page.getByRole("combobox", {
+    name: "Update channel",
+    exact: true,
+  });
+  await expect(picker).toContainText("Stable");
+  await picker.click();
+  await page.getByRole("option", { name: "Beta", exact: true }).click();
+  await expect(status).toContainText("Check if a new version");
+  await button(page, "Check for updates").click();
+  await expect(status).toHaveText("Downloading update…");
+  await expect(picker).toBeDisabled();
+  await page.evaluate(() => window.finishDownload());
+  await expect(status).toHaveText("Ready to install. Buzz will restart.");
+  await picker.focus();
+  await picker.press("ArrowDown");
+  await page.getByRole("option", { name: "Stable", exact: true }).click();
+  await expect(status).toContainText("Check if a new version");
+  await picker.click();
+  await page.getByRole("option", { name: "Beta", exact: true }).click();
+  await closeSettings(page);
+  await expect(button(page, READY)).toHaveCount(0);
+  await page.reload();
+  await openSettings(page);
+  await selectSettingsSection(page, "Software updates");
+  await expect(
+    page.getByRole("combobox", { name: "Update channel", exact: true }),
+  ).toContainText("Beta");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.updaterCalls
+          .filter((c) => c.command === "update_channel_check")
+          .map((c) => c.args.channel),
+      ),
+    )
+    .toEqual(["beta"]);
+});
 
 test("update checks recover from failure, download, and restart from the top bar", async ({
   page,
@@ -233,6 +318,11 @@ test("update checks recover from failure, download, and restart from the top bar
   await expect(button(page, READY)).toHaveText("Update");
   await expect(notices.getByRole("dialog")).toHaveCount(0);
   await button(page, READY).click();
+  // Installing first checks for a newer release; none is found.
+  await expect
+    .poll(() => page.evaluate(() => typeof window.finishCheck))
+    .toBe("function");
+  await page.evaluate(() => window.finishCheck());
   await expect
     .poll(() => commands(page))
     .toEqual([
@@ -241,6 +331,7 @@ test("update checks recover from failure, download, and restart from the top bar
       "plugin:updater|check",
       "plugin:updater|check",
       "plugin:updater|download",
+      "plugin:updater|check",
       "plugin:updater|install",
       "update_restart",
     ]);
@@ -255,7 +346,7 @@ test("retry after a failed install releases native update resources before check
   app,
 }) => {
   await nativeUpdater(page, {
-    checkResults: [true, true],
+    checkResults: [true, null, true],
     installErrors: ["read-only location"],
     restartErrors: ["shutdown refused"],
   });
@@ -272,7 +363,7 @@ test("retry after a failed install releases native update resources before check
   await notices.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(notices.getByText("Downloading update...")).toBeVisible();
   const calls = await page.evaluate(() => window.updaterCalls);
-  expect(calls.slice(3).map(({ command, args }) => [command, args])).toEqual([
+  expect(calls.slice(4).map(({ command, args }) => [command, args])).toEqual([
     ["plugin:resources|close", { rid: 102 }],
     ["plugin:resources|close", { rid: 101 }],
     [
@@ -322,6 +413,7 @@ test("the top-bar update action fits narrow windows and restarts from the keyboa
     .toEqual([
       "plugin:updater|check",
       "plugin:updater|download",
+      "plugin:updater|check",
       "plugin:updater|install",
       "update_restart",
     ]);

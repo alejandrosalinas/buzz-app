@@ -34,7 +34,7 @@ mod media_blocks;
 mod media_cache;
 pub(crate) use media_cache::MediaCache;
 pub(crate) use media_cache::DIR as MEDIA_CACHE_DIR;
-mod media_preparation;
+pub(crate) mod media_preparation;
 mod media_spool;
 mod reminders;
 pub(crate) use reminders::{relay_decode_reminders, relay_sign_reminder};
@@ -1210,6 +1210,10 @@ async fn send(
     result
 }
 
+/// The relay's NIP-FI denial of an assertion it was sent (buzz-auth
+/// `nip_fi/denial.rs`), as opposed to one it was not sent.
+const EVIDENCE_REJECTED: &str = "evidence rejected\n";
+
 /// What the whole community refused, as `http-admission.ts` reads it: the
 /// relay's exact NIP-FI denial bodies (buzz-auth `nip_fi/denial.rs`), a
 /// community without NIP-FI refusing a key that isn't a member or is banned
@@ -1219,7 +1223,7 @@ async fn send(
 fn community_refusal(result: &Result<RelayResponse>) -> Option<&'static str> {
     match result {
         Ok(response) => match (response.status, response.body.as_str()) {
-            (401, "authentication required\n") | (403, "evidence rejected\n") => Some("sign-in"),
+            (401, "authentication required\n") | (403, EVIDENCE_REJECTED) => Some("sign-in"),
             (403, "authorization denied\n") => Some("access"),
             (403, body) => serde_json::from_str::<serde_json::Value>(body)
                 .ok()
@@ -1390,7 +1394,21 @@ async fn send_authorized(
         if result.is_err() {
             diagnostic.reason = Some("response-interrupted-or-invalid");
         }
-        result
+        let response = result?;
+        // The relay refused this assertion itself (NIP-FI `evidence
+        // rejected`): drop it, so the next try is issued a fresh one instead
+        // of sending it again.
+        if (response.status, response.body.as_str()) == (403, EVIDENCE_REJECTED) {
+            if let (Some(fi), Some(assertion)) = (
+                authorization.fi,
+                authorization
+                    .assertion
+                    .and_then(|authorization| authorization.assertion.as_ref()),
+            ) {
+                fi.reject_assertion(assertion).await;
+            }
+        }
+        Ok(response)
     };
     if let (Some(fi), Some(assertion)) = (authorization.fi, authorization.assertion) {
         fi.during_admitted_operation(host, assertion, mutation, operation)
@@ -1832,8 +1850,7 @@ async fn upload_file_authorized(
     let kind = kind
         .filter(|kind| valid_type(kind))
         .unwrap_or("application/octet-stream");
-    let file = std::fs::File::open(path)
-        .map_err(|_| "Media preparation could not access temporary storage")?;
+    let file = std::fs::File::open(path).map_err(upload_spool::storage_error)?;
     let auth = blossom_auth(
         host,
         &url,

@@ -411,3 +411,38 @@ it.each([true, false])(
     });
   },
 );
+
+it.each([
+  { legacy: true, current: undefined, expected: true },
+  { legacy: false, current: undefined, expected: false },
+  { legacy: true, current: false, expected: false },
+])(
+  "carries the bundled Docs preference across the ID change ($legacy to $expected)",
+  async ({ legacy, current, expected }) => {
+    const storage = browserStorage();
+    const key = "buzzodz.plugins.v1";
+    storage.setItem(
+      key,
+      JSON.stringify({
+        version: 3,
+        enabled: { "com.squareup.docs": legacy, "buzz.docs": current },
+      }),
+    );
+    const open = () =>
+      createPluginStorage(() => [bundledPlugin("buzz.docs", false)]);
+    expect(await open().getCatalog()).toMatchObject({
+      status: "ready",
+      catalog: {
+        plugins: [{ manifest: { id: "buzz.docs" }, enabled: expected }],
+      },
+    });
+    expect(JSON.parse(storage.getItem(key) ?? "").enabled).toEqual({
+      "buzz.docs": expected,
+    });
+    await open().changePlugin(expected ? "disable" : "enable", "buzz.docs");
+    expect(await open().getCatalog()).toMatchObject({
+      status: "ready",
+      catalog: { plugins: [{ enabled: !expected }] },
+    });
+  },
+);

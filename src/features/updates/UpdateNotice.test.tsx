@@ -50,7 +50,7 @@ async function readyUpdate() {
     install: vi.fn(() => install.promise),
     close: vi.fn(async () => {}),
   };
-  const checks = [update, null, update];
+  const checks = [update, null, null, update];
   const relaunch = vi.fn(async () => {});
   updates = createUpdates({
     desktop: true,

@@ -1,3 +1,4 @@
+import { PAGE_ID, PLUGIN_ID } from "./links";
 import {
   useCallback,
   useEffect,
@@ -174,8 +175,16 @@ export function WorkingDocsCommunity({
     [destination],
   );
   const searchRef = useRef<HTMLElement>(null);
-  const { collection, loading, error, showRefresh, load, changed, remove } =
-    useDocsCollection(workspace);
+  const {
+    collection,
+    loaded,
+    loading,
+    error,
+    showRefresh,
+    load,
+    changed,
+    remove,
+  } = useDocsCollection(workspace);
   const [query, setQuery] = useState(destination?.query ?? "");
   const [trash, setTrash] = useState(destination?.trash ?? false);
   const trashTitles = useTrashTitles(workspace, collection.docs, trash);
@@ -314,6 +323,7 @@ export function WorkingDocsCommunity({
         query,
         trash,
         searchRef,
+        loaded,
         loading,
         showRefresh,
         more: collection.more,
@@ -477,8 +487,8 @@ function DocPanelContents({
       void navigator.open({
         version: 1,
         kind: "page",
-        pluginId: "com.squareup.docs",
-        pageId: "docs",
+        pluginId: PLUGIN_ID,
+        pageId: PAGE_ID,
         scope: { viewer, communityOrigin },
         route: {
           version: 1,

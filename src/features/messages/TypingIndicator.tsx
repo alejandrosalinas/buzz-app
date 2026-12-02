@@ -97,8 +97,18 @@ function knownAgentsOf(
     if (profiles.get(entry.pubkey)?.isAgent) known.add(entry.pubkey);
   return known;
 }
-const threadRootsOf = (rows: readonly { id: string; replyCount: number }[]) =>
-  new Set(rows.filter((row) => row.replyCount > 0).map((row) => row.id));
+const threadRootsByRows = new WeakMap<readonly object[], ReadonlySet<string>>();
+/** Store snapshots call this on every notification; rows only change by identity. */
+const threadRootsOf = (rows: readonly { id: string; replyCount: number }[]) => {
+  let roots = threadRootsByRows.get(rows);
+  if (!roots) {
+    const found = new Set<string>();
+    for (const row of rows) if (row.replyCount > 0) found.add(row.id);
+    roots = found;
+    threadRootsByRows.set(rows, roots);
+  }
+  return roots;
+};
 function channelRowsOf(
   session: AgentSession,
   channelId: string,

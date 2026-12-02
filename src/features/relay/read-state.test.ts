@@ -289,7 +289,12 @@ describe("durable read-state owner", () => {
     });
     const result = await owner.read("room", 12, () => true);
     expect(result).toMatchObject({ durability: "saved", sync: "pending" });
+    // Publishing changes no read state, so it rebuilds no projection.
+    const shown = owner.version();
+    const state = owner.state();
     await owner.flush();
+    expect(owner.version()).toBe(shown);
+    expect(owner.state()).toBe(state);
     expect(owner.snapshot().status).toBe("reconciled");
     expect(f.journal()?.pending).toBeUndefined();
     expect(f.host.publish).toHaveBeenCalledTimes(1);
@@ -802,11 +807,17 @@ describe("durable read-state owner", () => {
     const a = f.make(options),
       b = f.make(options);
     await Promise.all([a.ready, b.ready]);
+    const changed = vi.fn(() => b.state().frontiers.room);
+    b.subscribe(changed);
     const updates = vi.mocked(f.storage.update).mock.calls.length;
     await a.read("room", 12, () => true);
     await expect.poll(() => b.revision()).toBe(1);
-    expect(b.state().frontiers.room).toBe(12);
-    expect(f.storage.update).toHaveBeenCalledTimes(updates + 1);
+    expect(changed).toHaveReturnedWith(12);
+    // A second peer advance keeps sync pending but still notifies the reader.
+    await a.read("room", 13, () => true);
+    await expect.poll(() => b.revision()).toBe(2);
+    expect(changed).toHaveReturnedWith(13);
+    expect(f.storage.update).toHaveBeenCalledTimes(updates + 2);
   });
   it("a peer refresh saves a new journal only when none is stored", async () => {
     const f = fixture();
@@ -921,6 +932,8 @@ describe("durable read-state owner", () => {
     await vi.advanceTimersByTimeAsync(100);
     await expect.poll(() => b.snapshot().status).toBe("error");
     expect(f.host.publish.mock.calls[1]?.[0]).toEqual(pending);
+    const changed = vi.fn();
+    b.subscribe(changed);
     const notify = new BroadcastChannel(options.broadcastName);
     const loads = vi.mocked(f.storage.read).mock.calls.length;
     notify.postMessage("changed");
@@ -928,6 +941,7 @@ describe("durable read-state owner", () => {
     await expect
       .poll(() => vi.mocked(f.storage.read).mock.calls.length)
       .toBeGreaterThan(loads);
+    expect(changed).not.toHaveBeenCalled();
     expect(b.snapshot()).toMatchObject({
       status: "error",
       error: "still offline",

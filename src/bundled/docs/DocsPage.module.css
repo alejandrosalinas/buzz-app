@@ -43,6 +43,10 @@
 .document > .byline {
   margin-block-start: calc(-1 * var(--space-1));
 }
+.document[data-heading-in-panel] {
+  padding-block-start: 0;
+  scroll-padding-block-start: var(--sheet-header-height);
+}
 .loadingHeader {
   display: grid;
   gap: var(--space-3);
@@ -97,22 +101,80 @@
 .docView {
   flex: 1;
 }
-.titleList {
-  --size-row: var(--size-control);
+.docGrid {
   list-style: none;
   padding: 0;
   margin: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  /* Keep two columns on compact panels that can fit them. */
+  grid-template-columns: repeat(
+      auto-fill,
+      minmax(min(100%, clamp(8rem, (100% - var(--space-4)) / 2, 11rem)), 1fr)
+    );
+  gap: var(--space-4);
+}
+.newDoc {
+  display: grid;
+  place-content: center;
+  color: var(--text-standard);
+}
+.docPreview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
+  border-radius: var(--radius-row);
+  color: var(--text-standard);
+}
+.thumbnail {
+  display: block;
+  margin-block-end: var(--space-1);
+}
+.thumbnail,
+.newDoc {
+  width: 100%;
+  aspect-ratio: 8 / 5;
+  overflow: hidden;
+  border-radius: var(--radius-row);
+  background: var(--affordance-subtle);
+}
+.docPreview:is(:hover, :focus-visible) .thumbnail,
+.newDoc:is(:hover, :focus-visible) {
+  background: var(--affordance-subtle-hover);
+}
+.thumbnailPage {
+  fill: var(--surface-preview-paper);
+  filter: drop-shadow(var(--shadow-xs));
+}
+.loadingTitlePlaceholder {
+  width: 60%;
+  height: var(--space-2);
+  margin-block: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--affordance-subtle);
+}
+.thumbnailText {
+  display: grid;
+  row-gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.thumbnailText [dir="auto"],
+.previewTitle {
+  text-align: start;
+}
+.thumbnailExcerpt {
+  zoom: 0.625;
+}
+.previewTitle {
+  overflow-wrap: anywhere;
 }
 .noMatches {
   padding-inline: var(--space-control-inset);
 }
-.rowMetadata {
+.previewMetadata {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: var(--space-1);
 }
 
 /* Match the channel timeline's centered reading column. */

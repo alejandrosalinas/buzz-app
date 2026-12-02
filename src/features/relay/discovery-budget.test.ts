@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { byteSize } from "./budget";
 import { DiscoveryState } from "./discovery";
@@ -22,6 +24,38 @@ it("retains evidence by bytes and reclaims the space of replaced and cleared rec
   expect(state.accept(first)).toBe(true);
   expect(state.accept(other)).toBe(true);
   expect(state.canParticipate("a")).toBe(true);
+});
+
+it("releases replaced metadata and its summary while the omitted roster is retained", async () => {
+  setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+  const viewer = keypair(),
+    relay = keypair();
+  const state = new DiscoveryState(viewer.pubkey, relay.pubkey);
+  const membership = roster(relay, "a", [viewer.pubkey]);
+  state.accept(membership);
+  const replaced = (() => {
+    const event = metadata(relay, "a", "Old", 1, [["private"]]);
+    state.accept(event);
+    const summary = state.get("a");
+    if (!summary) throw new Error("Expected a summary for the joined channel");
+    return { event: new WeakRef(event), summary: new WeakRef(summary) };
+  })();
+
+  state.retain(new Set(), state.rosterVersions());
+  expect(state.accept(metadata(relay, "a", "New", 2, [["private"]]))).toBe(
+    true,
+  );
+  expect(state.get("a")).toBeUndefined();
+  expect(state.rosterVersions().get("a")).toBe(membership);
+
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  collect();
+  expect(replaced.event.deref()).toBeUndefined();
+  expect(replaced.summary.deref()).toBeUndefined();
+
+  state.retain(new Set(["a"]), state.rosterVersions());
+  expect(state.get("a")?.name).toBe("New");
 });
 
 it("fails closed when a larger signed roster cannot fit and cannot regrant with its old version", () => {

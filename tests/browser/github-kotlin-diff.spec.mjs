@@ -48,3 +48,28 @@ test("GitHub PR files route Kotlin syntax into the shared diff renderer", async 
     path: testInfo.outputPath("github-kotlin-rich-dark.png"),
   });
 });
+
+test("wide raw diffs scroll inside their own pre without widening the PR panel", async ({
+  page,
+}) => {
+  const errors = watchPageErrors(page);
+  await page.goto(
+    `${fixtures.origin}/tests/fixtures/github-kotlin-diff.html?raw=1`,
+  );
+  const changes = page.getByRole("complementary", { name: "GitHub changes" });
+  const raw = changes.getByRole("region", { name: "Raw diff" });
+  await expect(raw).toBeVisible();
+  const widths = await page.evaluate(() => {
+    const aside = document.querySelector("aside");
+    const pre = document.querySelector('pre[aria-label="Raw diff"]');
+    return {
+      asideClient: aside?.clientWidth ?? 0,
+      asideScroll: aside?.scrollWidth ?? 0,
+      preClient: pre?.clientWidth ?? 0,
+      preScroll: pre?.scrollWidth ?? 0,
+    };
+  });
+  expect(widths.asideScroll).toBeLessThanOrEqual(widths.asideClient);
+  expect(widths.preScroll).toBeGreaterThan(widths.preClient);
+  expect(errors.unexplained()).toEqual([]);
+});

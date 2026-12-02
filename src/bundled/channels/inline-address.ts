@@ -53,6 +53,7 @@ export function inlineDismissal(
   const { inline: _inline, inlineMessage: _message, layer, ...named } = target;
   const {
     messageId: _tab,
+    messageLink: _link,
     threadRootId: _root,
     context: _context,
     ...alone
@@ -64,27 +65,42 @@ export function inlineDismissal(
   };
 }
 
-/** A link's thread hint names the inline thread until the reader verifies
- * its `root` from the linked message; the visits then name that root, so the
- * thread is the same one its row opens. */
+/** A link's thread hint, or for a bare link its message, names the inline
+ * thread until the reader verifies its `root` from the linked message; the
+ * visits then name that root, opened at the message the link named, so the
+ * thread is the same one its row opens. When a tab already shows that root
+ * (`tabbed`), they become that tab's visit instead: never inline and in a tab
+ * at once. */
 export function canonicalInline(
   current: OpenTarget | undefined,
   from: string,
   root: string,
+  tabbed = false,
 ): Dismissal | undefined {
   const target = conversation(current);
   if (from === root || target?.inline !== from) return;
   const { layer, ...rest } = target;
+  const messageId = target.inlineMessage ?? from;
   return {
     visits: (visit) =>
       sameScope(visit, target) &&
       visit.kind === "conversation" &&
       visit.inline === from,
-    fallback: {
-      ...rest,
-      inline: root,
-      ...(layer && layer.rootId !== from ? { layer } : {}),
-    },
+    fallback: tabbed
+      ? {
+          version: 1,
+          kind: "conversation",
+          scope: target.scope,
+          channelId: target.channelId,
+          messageId,
+          threadRootId: root,
+        }
+      : {
+          ...rest,
+          inline: root,
+          inlineMessage: messageId,
+          ...(layer && layer.rootId !== from ? { layer } : {}),
+        },
   };
 }
 
@@ -112,13 +128,15 @@ export function inlineToTab(
 
 /** The thread with `rootId` inline over `current`'s conversation, the visit a
  * routed thread (a link, the sidebar) resolves to. A reply it named stays
- * named, so the thread opens at it as its tab would. */
+ * named, so the thread opens at it as its tab would, and so does the message
+ * of a link with no thread hint: it may yet prove a reply, or be gone. */
 export function routedInline(
   current: ConversationTarget,
   rootId: string,
 ): ConversationTarget {
   const {
     messageId,
+    messageLink: _link,
     threadRootId: _root,
     context: _context,
     ...rest
@@ -126,7 +144,9 @@ export function routedInline(
   return {
     ...rest,
     inline: rootId,
-    ...(messageId && messageId !== rootId ? { inlineMessage: messageId } : {}),
+    ...(messageId && (messageId !== rootId || !current.threadRootId)
+      ? { inlineMessage: messageId }
+      : {}),
   };
 }
 
@@ -163,7 +183,7 @@ export function layerVisit(
 }
 
 /** ✕, Escape or a send on the layer: its visits retire, and what was under
- * it stays, or `fallback` takes their place, as Open as tab does. A closing
+ * it stays, or `fallback` takes their place, as Move to side panel does. A closing
  * that names the layer it means (`only`) does nothing once another is open:
  * a send that was waiting never closes what the reader opened meanwhile. */
 export function layerDismissal(

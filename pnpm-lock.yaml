@@ -6,6 +6,7 @@ settings:
 
 patchedDependencies:
   '@base-ui/react@1.9.0': 958237d028ca73b236150c1367b09699dd0d42738be177382595af9b5fd91709
+  '@deepseek-ai/cordis@4.0.2': 702237e94abe92076981f2fe9d97ece6d5611996cd9260c4c6c3aa981d03e56b
   '@dnd-kit/core@6.3.1': 5574bf49bcc2d7dedd0b2b177d78447eaefecccddd2097929a7a6ecb42450623
   sonner@2.0.8: 2de84edd37b041ac6b7a813b160a49bddd798063b4661c20c52194c929904753
   virtua@0.54.2: 16dca1229f482c6bcc8a7d638c82e6e6ce2b47824e0dbc5d7c320fca1b3ee754
@@ -19,7 +20,7 @@ importers:
         version: 1.9.0(patch_hash=958237d028ca73b236150c1367b09699dd0d42738be177382595af9b5fd91709)(@date-fns/tz@1.5.0)(@types/react@19.2.18)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@deepseek-ai/cordis':
         specifier: 4.0.2
-        version: 4.0.2
+        version: 4.0.2(patch_hash=702237e94abe92076981f2fe9d97ece6d5611996cd9260c4c6c3aa981d03e56b)
       '@dnd-kit/core':
         specifier: 6.3.1
         version: 6.3.1(patch_hash=5574bf49bcc2d7dedd0b2b177d78447eaefecccddd2097929a7a6ecb42450623)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -2479,7 +2480,7 @@ snapshots:
 
   '@date-fns/tz@1.5.0': {}
 
-  '@deepseek-ai/cordis@4.0.2':
+  '@deepseek-ai/cordis@4.0.2(patch_hash=702237e94abe92076981f2fe9d97ece6d5611996cd9260c4c6c3aa981d03e56b)':
     dependencies:
       '@deepseek-ai/cosmokit': 1.8.3
       '@standard-schema/spec': 1.1.0

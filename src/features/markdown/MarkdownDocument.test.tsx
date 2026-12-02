@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen } from "@testing-library/react";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import remarkGfm from "remark-gfm";
 import { afterEach, expect, it, vi } from "vitest";
+
+vi.mock("mdast-util-from-markdown", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("mdast-util-from-markdown")>();
+  return { ...actual, fromMarkdown: vi.fn(actual.fromMarkdown) };
+});
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { Contribution } from "../../plugins/contributions";
 import type { CodeBlockRenderer } from "../conversation/contracts";
@@ -116,4 +123,83 @@ it("guards size, depth and expanded table cells with the profile's syntax", () =
       syntax: [remarkGfm],
     }).children.some((node) => node.type === "table"),
   ).toBe(true);
+});
+
+it("shares one GFM parse across guardDocument, MarkdownDocument mount, and capability rerenders", () => {
+  const doc =
+    "# Shared doc\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n[link](https://example.com/shared)";
+  vi.mocked(fromMarkdown).mockClear();
+
+  expect(
+    guardDocument(doc, DOCUMENT_PROFILE, {
+      chars: 100_000,
+      cells: DOCUMENT_RENDER_CELLS,
+    }),
+  ).toBe(true);
+  const view = render(
+    <MarkdownDocument
+      content={doc}
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      capabilities={{ openLink: () => false, copy: true }}
+      scale="document"
+    />,
+    { wrapper: ToastProvider },
+  );
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    "Shared doc",
+  );
+  // Guard + render share the single GFM parse.
+  expect(fromMarkdown).toHaveBeenCalledTimes(1);
+
+  // Re-rendering with a fresh capabilities object must not re-parse.
+  for (let i = 0; i < 4; i++) {
+    view.rerender(
+      <MarkdownDocument
+        content={doc}
+        profile={DOCUMENT_PROFILE}
+        components={sharedComponents}
+        capabilities={{ openLink: () => false, copy: i % 2 === 0 }}
+        scale="document"
+      />,
+    );
+  }
+  expect(fromMarkdown).toHaveBeenCalledTimes(1);
+
+  // Editing content invalidates and renders the updated document.
+  view.rerender(
+    <MarkdownDocument
+      content="# Updated doc"
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      capabilities={{ openLink: () => false, copy: true }}
+      scale="document"
+    />,
+  );
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    "Updated doc",
+  );
+  expect(fromMarkdown).toHaveBeenCalledTimes(2);
+});
+
+it("renders wrapped source instead of blank when an unguarded MarkdownDocument exceeds GFM depth", () => {
+  let open = "";
+  let close = "";
+  for (let i = 0; i < 120; i++) {
+    const mark = i % 2 === 0 ? "~" : "~~";
+    open += `${mark}x `;
+    close = ` x${mark}${close}`;
+  }
+  const nestedTildes = `${open}deep-doc${close}`;
+  const view = render(
+    <MarkdownDocument
+      content={nestedTildes}
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      scale="document"
+    />,
+  );
+  const code = view.container.querySelector("pre > code");
+  expect(code).not.toBeNull();
+  expect(code?.textContent).toBe(nestedTildes);
 });

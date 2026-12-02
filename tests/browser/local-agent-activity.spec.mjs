@@ -1,7 +1,8 @@
 import { finalizeEvent } from "nostr-tools";
+import { npubEncode } from "nostr-tools/nip19";
 import { hoverMessage } from "./message-actions.mjs";
 import { test, expect } from "./fixture.mjs";
-import { open } from "./timeline.mjs";
+import { activate, open } from "./timeline.mjs";
 import { animationsSettled } from "./animations.mjs";
 
 const localAgentKey =
@@ -16,6 +17,47 @@ test.use({
   historyCounts: { alpha: 2, beta: 1 },
   localAgentActivity: true,
 });
+
+test.describe("Inline agent profiles", () => {
+  test.use({ threadPlacement: "inline" });
+
+  test("an owned agent profile can close or move to the side panel", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    await page.waitForFunction(
+      (key) => !!window.localAgentFixture?.services().agents.find(key),
+      localAgentKey,
+    );
+    app.append(
+      "primary",
+      "alpha",
+      `[@Local tester](nostr:${npubEncode(localAgentKey)})`,
+    );
+    const mention = page.getByRole("button", {
+      name: "View Local tester profile",
+      exact: true,
+    });
+    const profile = page.getByRole("dialog", { name: "Profile", exact: true });
+    const close = profile.getByRole("button", { name: "Close", exact: true });
+    await activate(mention);
+    await expect(
+      profile.getByRole("heading", { name: "Local tester", exact: true }),
+    ).toBeVisible();
+    await expect(close).toHaveCount(1);
+    await close.click();
+    await expect(profile).toHaveCount(0);
+
+    await activate(mention);
+    await profile.getByRole("button", { name: "Move to side panel" }).click();
+    await expect(profile).toHaveCount(0);
+    await expect(
+      page.getByRole("tab", { name: "Local tester", exact: true }),
+    ).toBeVisible();
+  });
+});
+
 test("local agent receipt, work and failure agree across sidebar, thread and exact message", async ({
   page,
   app,
@@ -68,9 +110,19 @@ test("local agent receipt, work and failure agree across sidebar, thread and exa
   await expect(waiting).toHaveAccessibleName(
     /Local tester, Received · waiting to start/,
   );
-  await expect(
-    waiting.locator('[data-state="waiting"] > span').first(),
-  ).toHaveCSS("animation-duration", "2.4s");
+  await expect
+    .poll(() =>
+      waiting
+        .locator('[data-state="waiting"] > span')
+        .first()
+        .evaluate((dot) =>
+          dot.getAnimations().map((animation) => {
+            const timing = animation.effect.getComputedTiming();
+            return [timing.duration, timing.iterations];
+          }),
+        ),
+    )
+    .toEqual([[2400, Infinity]]);
   const sidebar = page.locator(
     '[data-channel-id="alpha"] [data-channel-working]',
   );
@@ -105,11 +157,16 @@ test("local agent receipt, work and failure agree across sidebar, thread and exa
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(dots).toHaveCount(3);
   await expect(dots.first()).toBeVisible();
-  await expect(dots.first()).toHaveCSS("animation-name", "none");
+  await expect
+    .poll(() => dots.first().evaluate((dot) => dot.getAnimations().length))
+    .toBe(0);
   await page.screenshot({
     path: testInfo.outputPath("local-working-reduced-motion.png"),
   });
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect
+    .poll(() => dots.first().evaluate((dot) => dot.getAnimations().length))
+    .toBe(1);
   // Work remains after run() returns; only actual completion settles it.
   await page.evaluate(
     (id) => window.localAgentFixture.finish(id, false),

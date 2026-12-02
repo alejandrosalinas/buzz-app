@@ -2,15 +2,17 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
-import { Button } from "../../shared/design-system/ui/Button";
-import { EmptyState } from "../../shared/design-system/ui/EmptyState";
-import { ArrowsClockwiseIcon } from "../../shared/design-system/icons";
-import { Header } from "../../shared/design-system/ui/Header";
 import {
   buildIdentity,
   describeBuildIdentity,
   type BuildIdentity,
 } from "../../shared/build-identity";
+import { Button } from "../../shared/design-system/ui/Button";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { ArrowsClockwiseIcon } from "../../shared/design-system/icons";
+import { Header } from "../../shared/design-system/ui/Header";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { Select } from "../../shared/design-system/ui/Select";
 import type { Updates } from "./updates";
 
 export function UpdateSettings({
@@ -28,6 +30,14 @@ export function UpdateSettings({
     updates.subscribe,
     updates.snapshot,
     updates.snapshot,
+  );
+  const channel = useSyncExternalStore(
+    updates.subscribe,
+    updates.channelSnapshot,
+    updates.channelSnapshot,
+  );
+  const selected = channel.channels.find(
+    (option) => option.id === channel.selected,
   );
   useEffect(
     () => (active ? updates.showInline() : undefined),
@@ -72,7 +82,9 @@ export function UpdateSettings({
   const messages = {
     idle: "Check if a new version is available.",
     checking: "Checking for updates…",
-    "up-to-date": "You're on the latest version.",
+    "up-to-date": selected
+      ? `No newer version is available on ${selected.label}.`
+      : "You're on the latest version.",
     unavailable:
       "Automatic updates aren't available on this build. Download the latest release manually.",
     available: "Preparing update…",
@@ -92,32 +104,60 @@ export function UpdateSettings({
   return (
     <section aria-labelledby="update-settings-title">
       <Header id="update-settings-title" title="Software updates" />
-      <EmptyState
-        icon={<ArrowsClockwiseIcon />}
-        title={version ? `Version ${version}` : "Update status"}
-        description={
-          <span role="status">
-            {status.state === "error" ? (
-              <span className="error">Update failed: {status.message}</span>
-            ) : (
-              messages[status.state]
-            )}
-          </span>
-        }
-        action={
-          <Button
-            type="button"
-            loading={pending}
-            onClick={() =>
-              void (status.state === "ready"
-                ? updates.installAndRelaunch()
-                : updates.checkForUpdate())
-            }
-          >
-            {label}
-          </Button>
-        }
-      />
+      <div className="grid gap-section-gap">
+        {channel.channels.length > 0 && (
+          <SettingsGroup>
+            <Select
+              label="Update channel"
+              variant="preference"
+              value={channel.selected}
+              placeholder="Choose a channel"
+              description="Changing channel does not install an update. Buzz keeps this version until your channel has a newer one."
+              error={channel.error}
+              disabled={["available", "downloading", "installing"].includes(
+                status.state,
+              )}
+              groups={[
+                {
+                  label: "",
+                  options: channel.channels.map((option) => ({
+                    value: option.id,
+                    label: option.label,
+                  })),
+                },
+              ]}
+              onValueChange={updates.selectChannel}
+            />
+          </SettingsGroup>
+        )}
+        <EmptyState
+          icon={<ArrowsClockwiseIcon />}
+          title={version ? `Version ${version}` : "Update status"}
+          description={
+            <span role="status">
+              {status.state === "error" ? (
+                <span className="error">Update failed: {status.message}</span>
+              ) : (
+                messages[status.state]
+              )}
+            </span>
+          }
+          action={
+            <Button
+              type="button"
+              loading={pending}
+              disabled={channel.channels.length > 0 && !channel.selected}
+              onClick={() =>
+                void (status.state === "ready"
+                  ? updates.installAndRelaunch()
+                  : updates.checkForUpdate())
+              }
+            >
+              {label}
+            </Button>
+          }
+        />
+      </div>
       {isTauri() && (
         <Accordion
           variant="settings"
